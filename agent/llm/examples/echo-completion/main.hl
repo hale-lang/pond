@@ -101,7 +101,7 @@ locus EchoCompletion {
             max_tokens: 64,
             temperature: 0.7
         };
-        push(req.messages, llm::LlmMsg {
+        req.messages.push(llm::LlmMsg {
             role: "user",
             content: self.prompt
         }) or raise;

@@ -1,5 +1,8 @@
 # pond/realtime/nats
 
+> **Requires hale v0.40.0 or later** for `tls_options`
+> (`std::io::tls::Options`, hale RFC #2298 P2; 2026-12-06).
+
 A NATS client — core protocol and JetStream — and a `std::bus`
 adapter built on it, so a program's topics can travel over a NATS
 server. Suggested alias `nats`.
@@ -195,16 +198,14 @@ bus's encoding.
 
 A program without `untyped` (the default "") behaves as before.
 
-**A build warning every NatsConn program gets.** `hale build` of a
-program holding a `NatsConn` warns `bus topic nats::NatsInbound is
-published but has no subscriber`, whether it sets `untyped` or not: the
-conn declares the publish, and hale has no way to say a library's topic
-is optional (`FRICTION.log § pond/realtime/nats`, "NatsInbound warns in
-every program that holds a NatsConn"). Without `untyped` it is harmless,
-since nothing is ever published there. With `untyped` it is the warning
-to heed: subscribe `nats::NatsInbound`, or pulled messages are never
-acknowledged and come again. `hale check` and `hale verify` do not show
-it (`COMPILER-BUGS.md` § 14).
+**`NatsInbound` may go unsubscribed.** The conn declares
+`publish NatsInbound` whether a program sets `untyped` or not, and
+`types.hl` claims `count subscribers(topic NatsInbound) >= 0`, which
+answers placement rule 9 (hale v0.40.0, #2262): no program holding a
+`NatsConn` warns for it, under `check`, `verify` or `build`. A program
+that sets `untyped` must still subscribe `nats::NatsInbound`, or pulled
+messages are never acknowledged and come again; no build-time rule can
+tell that, since `untyped` is a runtime param.
 
 ## NatsPublisher — publish only
 
@@ -258,10 +259,21 @@ c.close();
 
 - **URLs.** `nats://host[:port]` is plain TCP. `tls://host[:port]`
   reads the server's INFO, then upgrades the socket to TLS and checks
-  the certificate against the system trust store (so name the host by
-  its DNS name, not an IP); a `nats://` server whose INFO says
-  `tls_required` is upgraded the same way. The live tests do not cover
-  TLS: that needs a server whose certificate the system trusts.
+  the certificate (against the system trust store, or `tls_options`'
+  `ca_file`; name the host by its DNS name, not an IP); a `nats://`
+  server whose INFO says `tls_required` is upgraded the same way.
+- **TLS.** `tls_options: std::io::tls::Options` on `NatsClient`,
+  `NatsConn` and `NatsPublisher` is what either upgrade is made with:
+  `groups` (OpenSSL group names; by default `X25519MLKEM768:X25519:P-256`,
+  the hybrid post-quantum exchange first where the linked OpenSSL has
+  it, 3.5 or later, and dropped where it does not), `min_version`
+  (`"1.2"` here, as before), `ca_file` (a PEM CA to verify the server
+  against instead of the system store), `client_cert` / `client_key`
+  (for a server with `verify: true`) and `alpn`. A failed handshake's
+  `last_error` says why, as the runtime does (a certificate it could not
+  verify, a group the linked OpenSSL lacks).
+  `tests/tls_live.sh` runs `tests/tls_live_test.hl` against a nats-server
+  of its own with a throwaway CA and client certificates required.
 - **Credentials.** `user`/`pass` or `token`, as params or in the URL
   (`nats://user:pass@host`, `nats://token@host`), or sealed:
   `credential: std::secret::Credential { vault: "nats-password" }` is
@@ -269,8 +281,13 @@ c.close();
   on the line that writes CONNECT; when it names a source, `pass`,
   `token` and a URL's password are not used. `NatsConn` takes the same
   `credential` param and presents it on every (re)connect. NKey and JWT
-  credentials are not supported: they need ed25519, which neither
-  hale's stdlib nor `pond/crypto` has (`FRICTION.log`).
+  credentials are not supported yet. They are possible now: hale's
+  stdlib signs Ed25519 (`std::crypto::ed25519_sign`), which an NKey's
+  nonce signature is. But an NKey is classical: it authenticates the
+  client to the server, and what a recorded session would need a
+  quantum computer to open is TLS's key exchange, which `tls_options`
+  makes hybrid post-quantum (X25519MLKEM768) where the linked OpenSSL
+  has it.
 - **Inboxes.** A `request` waits for its reply on a fresh subject
   under `inbox_prefix` (default `_INBOX`, so `_INBOX.<22 hex>`). Set it
   for an account whose permissions allow replies only under a prefix of

@@ -43,7 +43,7 @@
 //
 // `url` accepts `ws://host[:port]/path` or `wss://host[:port]/path`.
 // Default ports: 80 for ws, 443 for wss. wss routes through
-// `std::io::tls::connect`; ws through `std::io::tcp::connect`.
+// `std::io::tls::connect_with` (`tls_options`); ws through `std::io::tcp::connect`.
 // IPv6 literal hosts (`[::1]`) are not parsed at v1 — see FRICTION.
 
 locus WsClient {
@@ -52,6 +52,13 @@ locus WsClient {
 
         url: String = "";
         extra_headers: String = "";
+
+        // The TLS a `wss://` URL is dialed with (std::io::tls::Options):
+        // key-exchange groups (hybrid post-quantum first where the linked
+        // OpenSSL has them), minimum version, the CA to verify the server
+        // against instead of the system's, a client certificate and key,
+        // ALPN. TLS 1.2 at least, as before.
+        tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
 
         // If true, read_msg / open transparently reconnect on
         // transient failures with the configured backoff schedule.
@@ -658,7 +665,7 @@ locus WsClient {
         self.logger.on_event(WsLogEvent {
             phase: "dial", detail: self.host });
         if self.scheme == "wss" {
-            let h = std::io::tls::connect(self.host, self.port)
+            let h = std::io::tls::connect_with(self.host, self.port, self.tls_options)
             or self.io_substitute_int(err);
             if h < 0 {
                 self.logger.on_event(WsLogEvent {

@@ -1462,6 +1462,20 @@ payload — helpers stay).
 
 ## Contract deviations vs CONTRACTS.md
 
+### `Client.tls_options` and `default_tls()`: surface `std::http` lacks — [OPEN, deliberate] (2026-12-06)
+
+This copy is "maintained, not frozen": its surface stays closed and its
+behaviour tracks `std::http`'s client. Threading TLS options through
+every pond dial (hale RFC #2298 P2) added `Client.tls_options` and the
+free fn `default_tls()`, which `std::http`'s client does not have. The
+alternative, leaving this one TLS dial with no way to name a CA, a
+client certificate or its groups while every other pond lib has one,
+was the worse deviation. Defaults are unchanged (TLS 1.2 at least, the
+groups hale's), so a caller that sets nothing sees `std::http`'s
+behaviour still. Closes when `std::http` takes the same options, or this
+copy is retired. `alpn` is passed through as given: this client speaks
+HTTP/1.1 only, so name `http/1.1` alone if you set it, never `h2`.
+
 ### `Client` methods cannot be `fallible(HttpError)` — [CLOSED 2026-06-08]
 
 **2026-06-08 resolution.** Migrated to the v0.8.1 two-channel rule
@@ -3621,8 +3635,21 @@ cleared by the v0.11.12 analysis improvements, no source change.
 
 # pond/pq — friction log
 
-No open contract deviations. Satisfies `db::DbDriver`; `hale check`
-clean in-repo.
+No open contract deviations (one open limitation, below). Satisfies
+`db::DbDriver`; `hale check` clean in-repo.
+
+## [2026-12-06] Channel binding hashes the certificate with SHA-256 only — [OPEN]
+
+`channel_binding` (`prefer`/`require`) binds SCRAM-SHA-256-PLUS to the
+TLS channel with tls-server-end-point (RFC 5929): the hash of the server
+certificate. RFC 5929 hashes with the certificate's own signature hash,
+SHA-256 for one signed with SHA-256, SHA-1 or MD5, but SHA-384 or SHA-512
+for one signed with those. hale exposes only
+`std::io::tls::peer_cert_sha256`, so a server whose certificate is signed
+with SHA-384 or SHA-512 fails the exchange (`auth_failed`, "channel
+binding check failed") under `prefer` or `require`. `disable`, the
+default, is unaffected. Unblocks when the runtime exposes the
+certificate's DER or its signature algorithm.
 
 ## [2026-07-14] TLS via SSLRequest + `sslmode` param (daydream-dvl)
 
@@ -4101,6 +4128,13 @@ has SHA-2, HMAC and random bytes). user/pass and token are supported. NKey
 becomes a CONNECT field (`nkey`, `sig`) plus the signature, once
 ed25519 exists.
 
+**Update (2026-12-06).** The blocker is gone: hale's stdlib signs
+Ed25519 (`std::crypto::ed25519_sign`). NKey is still not wired, and is
+now a choice, not a gap: it is classical and authenticates the client
+only, while the quantum-relevant part of a NATS connection is TLS's key
+exchange, which `tls_options` makes hybrid post-quantum (X25519MLKEM768)
+where the linked OpenSSL has it (hale RFC #2298).
+
 ## Memory shapes the connection avoids — [OPEN, worked around] (2026-09-24)
 
 A connection lives as long as the program, so every per-message
@@ -4137,7 +4171,17 @@ warns "subscribed but never published": its messages arrive through
 `__local_dispatch`, which the checker cannot see. That is true by
 design.
 
-## NatsInbound warns in every program that holds a NatsConn — [OPEN, blocked on the compiler] (2026-11-26)
+## NatsInbound warns in every program that holds a NatsConn — [CLOSED 2026-12-06] (2026-11-26)
+
+**Resolution (2026-12-06, hale v0.40.0).** hale #2262 made a count
+claim answer rule 9: `types.hl` now claims
+`count subscribers(topic NatsInbound) >= 0` beside the topic, a library
+claim that travels with the import, so no program holding a `NatsConn`
+warns, and check, verify and build agree (COMPILER-BUGS.md § 14, the
+check/build split, was fixed by the same release and its entry removed).
+The cost: a program that sets `untyped` and subscribes nothing is told by
+no gate; adapter.hl's `untyped` says so. The history below stands.
+
 
 `hale build` of any program holding a `NatsConn` (pond's own
 `examples/bridge`, hale-lang/voice's api, node and brain) warns:

@@ -14,6 +14,44 @@ choose their own aliases per F.25.
 
 ---
 
+## 2026-12-06 status note — TLS options through every dial, SCRAM channel binding (hale 0.40.0)
+
+- **Additions, no older surface changed; one default moved (the TLS
+  groups, hale's):** every lib that dials TLS itself takes a
+  `tls_options: std::io::tls::Options` (hale RFC #2298 P2: key-exchange
+  `groups`, `min_version`, `ca_file`, `client_cert`, `client_key`,
+  `alpn`) and dials with `std::io::tls::connect_with` /
+  `upgrade_with`: `realtime/nats` (`NatsClient`, `NatsConn`,
+  `NatsPublisher`: a `tls://` URL and a `tls_required` server alike),
+  `pq` (`PgConn`, `PgPool`), `http/client` (`Client`; the free fns use
+  `default_tls()`), `websocket` (`WsClient`), `agent/llm`
+  (`AnthropicClient`, `OpenAiClient`, and `anthropic_complete_with` /
+  `openai_complete_with` beside the free fns). `tracing` (`export_otlp`)
+  and `logfmt` (`OtlpSink`) dial https through `std::http::post`, which
+  takes no options: they keep its defaults. `http/client`'s addition is a
+  deliberate deviation from `std::http`'s surface (`FRICTION.log §
+  pond/http/client`).
+- **Defaults:** `min_version` is `"1.2"` in every lib, as the old dials
+  were; the groups are hale's default, `X25519MLKEM768:X25519:P-256`,
+  hybrid post-quantum key exchange first where the linked OpenSSL has it
+  (3.5 or later) and dropped where it does not.
+- **pq:** `channel_binding` (`disable` default | `prefer` | `require`):
+  SCRAM-SHA-256-PLUS with tls-server-end-point (RFC 5929), the server
+  certificate's SHA-256 (`std::io::tls::peer_cert_sha256`); a SHA-384- or
+  SHA-512-signed certificate cannot be bound (`FRICTION.log § pond/pq`).
+  A failed upgrade's `tls` error, and NATS's `handshake` error, now carry
+  the runtime's reason.
+- **Requires** hale v0.40.0 or later (`std::io::tls::Options`, hale
+  `67df16b5`; `README.md`). Verified against hale v0.40.0, Postgres 17
+  and nats-server 2.11, both
+  over TLS with client certificates required (`pq/tests/tls_live.sh`,
+  `realtime/nats/tests/tls_live.sh`).
+- **`realtime/nats`:** the 2026-11-26 note's known warning is gone. `types.hl`
+  claims `count subscribers(topic NatsInbound) >= 0` (a library claim, hale
+  v0.40.0 #2262), so no program holding a `NatsConn` warns, and `verify`,
+  which reports it on v0.40.0, stays clean.
+- hale's vendored copy (`dna/core/pond/`) re-vendors after this lands.
+
 ## 2026-11-26 status note — `realtime/nats`: a stream's creation time (hale 0.38.0)
 
 - **Addition, no older surface changed:** `StreamInfo.created_ns`, from
@@ -23,7 +61,8 @@ choose their own aliases per F.25.
 - **Known warning, no surface change:** `hale build` of any program
   holding a `NatsConn` warns that `NatsInbound` has no subscriber
   (`FRICTION.log § pond/realtime/nats`; `COMPILER-BUGS.md` § 14 for
-  `hale check` not showing it).
+  `hale check` not showing it, an entry removed 2026-12-06 when hale
+  v0.40.0 fixed it).
 
 ## 2026-11-26 status note — `realtime/nats`: JetStream publishes with headers, stream and consumer state (hale 0.38.0)
 
@@ -780,10 +819,12 @@ fn parse_url(s: String) -> Url fallible(HttpError);
 fn get(url: String) -> Response fallible(HttpError);
 fn post(url: String, body: Bytes, content_type: String) -> Response fallible(HttpError);
 fn request(req: Request) -> Response fallible(HttpError);
+fn default_tls() -> std::io::tls::Options;   // what the free fns dial https with (2026-12-06)
 
 locus Client {                          // pooled-connection client
     params { user_agent: String = "pond/http 0.1"; timeout_ms: Int = 30000;
-             max_retries: Int = 3; }
+             max_retries: Int = 3;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn get(url: String) -> Response fallible(HttpError);
     fn post(url: String, body: Bytes, content_type: String) -> Response fallible(HttpError);
     fn request(req: Request) -> Response fallible(HttpError);
@@ -1062,7 +1103,8 @@ Postgres driver speaking the pgwire v3 protocol over TCP (added
 `db::DbDriver`. Vendors `pond/db`.
 
 Auth: **trust** (empty `password`) and **SCRAM-SHA-256** (non-empty
-`password`; RFC 5802 / 7677, no channel binding). Negotiated at
+`password`; RFC 5802 / 7677), with SCRAM-SHA-256-PLUS channel binding
+when `channel_binding` asks (2026-12-06). Negotiated at
 `open()` from the server's Authentication reply. MD5 is unsupported.
 `password` is consumed only during the handshake.
 
@@ -1133,6 +1175,8 @@ locus PgConn {                                     // single connection
              password = "";                        // "" = trust; else SCRAM-SHA-256
              database = "postgres";
              sslmode = "prefer";                   // disable|prefer|require|verify-full
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };   // (2026-12-06)
+             channel_binding = "disable";          // disable|prefer|require (2026-12-06)
              sock = -1; connected = false; tls = false;  // tls: derived, not a caller knob
              txn_state = "idle"; recv_chunk = 8192; /* + rx_buf BytesBuilder */ }
     // satisfies db::DbDriver: backend/open/close/exec/query_one/query_all/
@@ -1141,7 +1185,8 @@ locus PgConn {                                     // single connection
 
 locus PgPool {                                     // fixed-size connection pool
     params { host; port; user; password = ""; database;
-             sslmode = "prefer"; size: Int = 4; pool_tls = false; }
+             sslmode = "prefer"; size: Int = 4; pool_tls = false;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; channel_binding = "disable"; }   // (2026-12-06)
     // satisfies db::DbDriver; round-robin acquire over `size` PgConns.
     // `password` + `sslmode` are threaded into each pooled PgConn's
     // open(); `pool_tls` is derived once (homogeneous pool) and selects
@@ -1461,7 +1506,8 @@ interface WsLogger { fn log(e: WsLogEvent); }                  // NoopWsLogger /
 
 locus WsClient {
     params { url: String; extra_headers = ""; auto_reconnect = true;
-             max_retries: Int = -1; reconnect_initial = 1s; reconnect_max = 30s; }
+             max_retries: Int = -1; reconnect_initial = 1s; reconnect_max = 30s;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // wss (2026-12-06)
     fn open() -> Bool;                         // connect + handshake; last_error on fail
     fn read_msg() -> Bool;                     // pump one message into self (Bool: got one)
     fn send_text(s: String) -> () fallible(WsError);
@@ -1538,7 +1584,8 @@ locus NatsClient {
     params { url = "nats://127.0.0.1:4222"; user = ""; pass = ""; token = ""; name = "";
              credential: std::secret::Credential;        // sealed: user's password, or the token (2026-10-31)
              echo = true; timeout = 5s;                  // nats:// or tls:// (INFO, then TLS upgrade)
-             inbox_prefix = "_INBOX"; }                  // where a request's reply waits (2026-10-31)
+             inbox_prefix = "_INBOX";                    // where a request's reply waits (2026-10-31)
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // tls:// and tls_required (2026-12-06)
     fn open() -> Bool;                                     // dial (within timeout), INFO, CONNECT, PING/PONG; last_error on fail
     fn open_as(credential: std::secret::Credential) -> Bool;   // open, presenting this credential
     fn pub_msg(subject: String, reply: String, data: Bytes) -> () fallible(NatsError);
@@ -1588,12 +1635,14 @@ locus NatsAdapter {                                       // std::bus adapter: p
 
 locus NatsPublisher {                                     // publish-only adapter: dial, PubAck, hang up per send (2026-10-31)
     params { url = ""; subject_prefix = ""; name = "hale-bus-publisher";   // url "": publishes nothing
-             user = ""; pass = ""; token = ""; credential: std::secret::Credential; timeout = 2s; }
+             user = ""; pass = ""; token = ""; credential: std::secret::Credential; timeout = 2s;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn send(subject: String, bytes: Bytes);               // failures: a warn on std::log (logger `nats`), dropped
 }
 
 locus NatsConn {                                          // the program places it `pinned`
     params { url; user; pass; token; credential; name; timeout = 5s;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };   // (2026-12-06)
              subjects = "";  queue = "";                  // core inbound, comma-separated
              subject_prefix = "";                         // on every wire subject, off every inbound one
              untyped = "";                                // wire subjects under it go to NatsInbound (2026-10-31)
@@ -1634,7 +1683,8 @@ type LlmError    { kind: String; status: Int; detail: String; }
 
 locus AnthropicClient {
     params { api_key: String; base_url: String = "https://api.anthropic.com";
-             default_model: String = "claude-opus-4-7"; }
+             default_model: String = "claude-opus-4-7";
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn complete(req: LlmRequest) -> LlmResponse fallible(LlmError);
     fn stream(req: LlmRequest) -> ();    // emits Chunk topic
     bus { publish LlmChunk; publish LlmDone; }
@@ -1642,7 +1692,8 @@ locus AnthropicClient {
 
 locus OpenAiClient {
     params { api_key: String; base_url: String = "https://api.openai.com";
-             default_model: String = "gpt-4o"; }
+             default_model: String = "gpt-4o";
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn complete(req: LlmRequest) -> LlmResponse fallible(LlmError);
     fn stream(req: LlmRequest) -> ();
     bus { publish LlmChunk; publish LlmDone; }

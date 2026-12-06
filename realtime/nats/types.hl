@@ -167,3 +167,14 @@ topic NatsInbound {
     payload: Inbound;
     subject: "pond.nats.inbound";
 }
+
+// A program that sets no `untyped` prefix never hears NatsInbound, and
+// that is not a mistake: it may go unsubscribed. Rule 9 warned for it in
+// every program that holds a NatsConn (hale #2207); since hale v0.40.0
+// (#2262) a count claim answers the rule, and stays a claim judged in
+// every program that imports this library. The cost: a program that does
+// set `untyped` and subscribes nothing is told by no gate (adapter.hl,
+// `untyped`).
+claims {
+    untyped_inbound_is_optional: count subscribers(topic NatsInbound) >= 0;
+}

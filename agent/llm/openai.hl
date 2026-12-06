@@ -13,6 +13,12 @@ locus OpenAiClient {
         base_url: String = "https://api.openai.com";
         default_model: String = "gpt-4o";
         max_body: Int = 16777216;
+        // the TLS an https base_url is dialed with (std::io::tls::Options):
+        // key-exchange groups (hybrid post-quantum first where the linked
+        // OpenSSL has them), minimum version, the CA to verify the server
+        // against instead of the system's, a client certificate and key,
+        // ALPN. TLS 1.2 at least, as before (`llm_default_tls`).
+        tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
     }
     bus {
         publish "agent.llm.chunk" of type LlmChunkMsg;
@@ -26,11 +32,12 @@ locus OpenAiClient {
         if len(req.model) == 0 {
             req.model = self.default_model;
         }
-        return openai_complete(
+        return openai_complete_with(
             self.api_key,
             self.base_url,
             req,
-            self.max_body
+            self.max_body,
+            self.tls_options
         ) or raise;
     }
 
@@ -45,7 +52,8 @@ locus OpenAiClient {
             self.api_key,
             self.base_url,
             req,
-            self.max_body
+            self.max_body,
+            self.tls_options
         ) or "__SSE_FAIL";
         if body == "__SSE_FAIL" {
             "agent.llm.done" <- LlmDoneMsg { payload: LlmResponse { } };
@@ -120,6 +128,17 @@ fn openai_complete(
     req: LlmRequest,
     max_body: Int
 ) -> LlmResponse fallible(LlmError) {
+    return openai_complete_with(api_key, base_url, req, max_body, llm_default_tls()) or raise;
+}
+
+/// `openai_complete`, its https dial made with `tls` (std::io::tls::Options).
+fn openai_complete_with(
+    api_key: String,
+    base_url: String,
+    req: LlmRequest,
+    max_body: Int,
+    tls: std::io::tls::Options
+) -> LlmResponse fallible(LlmError) {
     if len(api_key) == 0 {
         fail LlmError {
             kind: "missing_api_key",
@@ -128,7 +147,7 @@ fn openai_complete(
         };
     }
     let u = __parse_base_url(base_url) or raise;
-    let s = __connect_or_llm_err(u.scheme, u.host, u.port) or raise;
+    let s = __connect_or_llm_err(u.scheme, u.host, u.port, tls) or raise;
 
     let body_json = __build_openai_body(req, false);
     let wire = __openai_build_http(
@@ -165,7 +184,8 @@ fn __openai_fetch_sse(
     api_key: String,
     base_url: String,
     req: LlmRequest,
-    max_body: Int
+    max_body: Int,
+    tls: std::io::tls::Options
 ) -> String fallible(LlmError) {
     if len(api_key) == 0 {
         fail LlmError {
@@ -175,7 +195,7 @@ fn __openai_fetch_sse(
         };
     }
     let u = __parse_base_url(base_url) or raise;
-    let s = __connect_or_llm_err(u.scheme, u.host, u.port) or raise;
+    let s = __connect_or_llm_err(u.scheme, u.host, u.port, tls) or raise;
 
     let body_json = __build_openai_body(req, true);
     let wire = __openai_build_http(
