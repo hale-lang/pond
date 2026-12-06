@@ -34,10 +34,13 @@ plaintext consumers keep working, TLS-capable servers get encryption
 automatically. `require` is the sorcery-fleet posture against AWS RDS
 (whose CA is not in system trust stores). `verify-full` requires the
 server's CA to be installed in the container's system trust store
-(`SSL_CTX_set_default_verify_paths` only — no pond-side CA pinning); it
-is an operational prerequisite, not needed for `require`, unless
-`tls_options.ca_file` names the CA to verify against instead (libpq's
-`sslrootcert`). An unknown `sslmode` is rejected at `open()`.
+(`SSL_CTX_set_default_verify_paths`), unless `tls_options.ca_file` names
+the CA to verify against instead (libpq's `sslrootcert`). `ca_file` is
+read under `verify-full` alone: `require` encrypts and verifies nothing,
+whatever `ca_file` says (libpq's `require` with a root certificate
+verifies the chain; pq's does not, so port `sslmode=require
+sslrootcert=...` as `verify-full`). An unknown `sslmode` is rejected at
+`open()`.
 
 **TLS options:** `tls_options: std::io::tls::Options` (on `PgConn` and
 `PgPool`) is what the upgrade is made with: `groups` (OpenSSL group
@@ -60,7 +63,12 @@ server certificate's SHA-256 (`std::io::tls::peer_cert_sha256`).
 
 A server certificate signed with SHA-384 or SHA-512 would need that hash
 for its binding, which hale does not expose: its exchange fails under
-`prefer` or `require` (`FRICTION.log § pond/pq`). `tests/tls_live.sh`
+`prefer` or `require` (`auth_failed`, "channel binding check failed";
+`FRICTION.log § pond/pq`). That is common: an ECDSA certificate from
+Let's Encrypt (certbot's default since 2.0) is signed with SHA-384 by its
+E5/E6 intermediates. So unlike libpq's, pq's `prefer` is not a safe
+default to turn on everywhere: use it, or `require`, against a server
+whose certificate you know is signed with SHA-256. `tests/tls_live.sh`
 runs `tests/tls_live_test.hl` against a Postgres of its own with a
 throwaway CA and client certificates required.
 

@@ -259,13 +259,13 @@ locus PgConn {
         }
         let code = sasl_r_code(auth.body);
         if code == 10 { // AuthenticationSASL
-            // A1: verify the server actually advertised plain SCRAM-SHA-256
-            // before starting the exchange. pq speaks only SCRAM-SHA-256 (no
-            // channel binding, never -PLUS). A server offering only
-            // SCRAM-SHA-256-PLUS, or a non-SCRAM mechanism, shares no
-            // mechanism with us — without this check the exchange would send
-            // a SASLInitialResponse hardcoding "SCRAM-SHA-256" and fail with
-            // an opaque auth_failed. Instead fail fast ("unsupported" is in
+            // A1: choose the mechanism the server offered before starting
+            // the exchange. SCRAM-SHA-256-PLUS when channel_binding asks,
+            // the connection is TLS and the server offered it (wire.hl
+            // scram_binding); else plain SCRAM-SHA-256, which the server
+            // must have offered. `require` that cannot be met, or a server
+            // offering neither (a non-SCRAM mechanism, or -PLUS alone with
+            // binding off), fails fast ("unsupported" is in
             // is_fail_fast_kind, so no 8x retry storm) with a clear message
             // naming what the server DID offer.
             let cert_hash = if self.tls { std::io::tls::peer_cert_sha256(self.sock) } else { b"" };

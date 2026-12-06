@@ -17,7 +17,7 @@ choose their own aliases per F.25.
 ## 2026-12-06 status note — TLS options through every dial, SCRAM channel binding (hale after 0.39.0)
 
 - **Additions, no older surface changed; one default moved (the TLS
-  groups, hale's):** every lib that dials TLS takes a
+  groups, hale's):** every lib that dials TLS itself takes a
   `tls_options: std::io::tls::Options` (hale RFC #2298 P2: key-exchange
   `groups`, `min_version`, `ca_file`, `client_cert`, `client_key`,
   `alpn`) and dials with `std::io::tls::connect_with` /
@@ -26,7 +26,11 @@ choose their own aliases per F.25.
   `pq` (`PgConn`, `PgPool`), `http/client` (`Client`; the free fns use
   `default_tls()`), `websocket` (`WsClient`), `agent/llm`
   (`AnthropicClient`, `OpenAiClient`, and `anthropic_complete_with` /
-  `openai_complete_with` beside the free fns).
+  `openai_complete_with` beside the free fns). `tracing` (`export_otlp`)
+  and `logfmt` (`OtlpSink`) dial https through `std::http::post`, which
+  takes no options: they keep its defaults. `http/client`'s addition is a
+  deliberate deviation from `std::http`'s surface (`FRICTION.log §
+  pond/http/client`).
 - **Defaults:** `min_version` is `"1.2"` in every lib, as the old dials
   were; the groups are hale's default, `X25519MLKEM768:X25519:P-256`,
   hybrid post-quantum key exchange first where the linked OpenSSL has it

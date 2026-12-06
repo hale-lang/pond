@@ -7,11 +7,11 @@
 # offers SCRAM-SHA-256-PLUS. Removes its container and files on exit.
 #
 #   pq/tests/tls_live.sh            # hale on PATH, docker
-#   POND_PG_IMAGE=postgres:17 PORT=15544 pq/tests/tls_live.sh
+#   POND_PG_IMAGE=postgres:17 POND_PG_TLS_LIVE_PORT=15544 pq/tests/tls_live.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 image=${POND_PG_IMAGE:-postgres:17-alpine}
-port=${PORT:-15544}
+port=${POND_PG_TLS_LIVE_PORT:-15544}
 password=pond-tls-test
 work=$(mktemp -d)
 name="pond-pq-tls-$$"

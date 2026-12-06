@@ -38,7 +38,11 @@ not: `groups` (OpenSSL group names; by default `X25519MLKEM768:X25519:P-256`,
 the hybrid post-quantum exchange first where the linked OpenSSL has it,
 3.5 or later, and dropped where it does not), `min_version` (`"1.2"`
 here, as before), `ca_file` (a PEM CA to verify the server against
-instead of the system store), `client_cert` / `client_key` and `alpn`. The free fns use `default_tls()`, the same defaults.
+instead of the system store), `client_cert` / `client_key` and `alpn`. The free fns use `default_tls()`, the same defaults. This client
+speaks HTTP/1.1 only: an `alpn` that offers `h2` lets a server choose a
+protocol it cannot speak, so leave `alpn` empty or name `http/1.1`. (The
+option is a deliberate addition `std::http` lacks: `FRICTION.log §
+pond/http/client`.)
 
 Suggested import alias: `http`.
 

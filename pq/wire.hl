@@ -179,11 +179,12 @@ fn sasl_r_text(body: Bytes, total: Int) -> String {
 // i.e. after the Int32 sub-code (offset 9) a sequence of NUL-terminated
 // mechanism-name cstrs, terminated by an empty string (a lone NUL). The
 // server advertises which SASL mechanisms it will accept; the client
-// MUST pick one it supports (RFC 4422). pq speaks only plain
-// SCRAM-SHA-256 (no channel binding, so never -PLUS — advertising 'y'
-// against a -PLUS server would be a mandatory reject per RFC 5802 §6),
-// so before starting the exchange pq.hl verifies the server actually
-// offered SCRAM-SHA-256 via sasl_offers_scram_sha256; if not it fails
+// MUST pick one it supports (RFC 4422). pq speaks SCRAM-SHA-256, and
+// SCRAM-SHA-256-PLUS when `channel_binding` asks and the connection is
+// TLS (scram_binding below decides: 'y' is sent only when -PLUS was NOT
+// offered, since 'y' against a -PLUS server is a mandatory reject per
+// RFC 5802 §6). Before starting a plain exchange pq.hl verifies the
+// server offered SCRAM-SHA-256 via sasl_offers_scram_sha256; if not it fails
 // with a clear "no mutually supported SASL mechanism" error naming what
 // the server DID offer (sasl_mechanisms) rather than an opaque
 // auth_failed deep in the handshake.
@@ -230,7 +231,8 @@ fn sasl_mechanisms(body: Bytes, total: Int) -> String {
 // sasl_offers_scram_sha256 — whether the exact mechanism "SCRAM-SHA-256"
 // is among those advertised in an AuthenticationSASL body. A server
 // offering only "SCRAM-SHA-256-PLUS" (channel binding) returns false:
-// -PLUS is a distinct mechanism pq cannot speak.
+// -PLUS is a distinct mechanism, spoken only when scram_binding chose it
+// (sasl_offers).
 fn sasl_offers_scram_sha256(body: Bytes, total: Int) -> Bool {
     return sasl_offers(body, total, "SCRAM-SHA-256");
 }

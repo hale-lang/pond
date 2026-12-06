@@ -1462,6 +1462,20 @@ payload — helpers stay).
 
 ## Contract deviations vs CONTRACTS.md
 
+### `Client.tls_options` and `default_tls()`: surface `std::http` lacks — [OPEN, deliberate] (2026-12-06)
+
+This copy is "maintained, not frozen": its surface stays closed and its
+behaviour tracks `std::http`'s client. Threading TLS options through
+every pond dial (hale RFC #2298 P2) added `Client.tls_options` and the
+free fn `default_tls()`, which `std::http`'s client does not have. The
+alternative, leaving this one TLS dial with no way to name a CA, a
+client certificate or its groups while every other pond lib has one,
+was the worse deviation. Defaults are unchanged (TLS 1.2 at least, the
+groups hale's), so a caller that sets nothing sees `std::http`'s
+behaviour still. Closes when `std::http` takes the same options, or this
+copy is retired. `alpn` is passed through as given: this client speaks
+HTTP/1.1 only, so name `http/1.1` alone if you set it, never `h2`.
+
 ### `Client` methods cannot be `fallible(HttpError)` — [CLOSED 2026-06-08]
 
 **2026-06-08 resolution.** Migrated to the v0.8.1 two-channel rule
@@ -3621,8 +3635,8 @@ cleared by the v0.11.12 analysis improvements, no source change.
 
 # pond/pq — friction log
 
-No open contract deviations. Satisfies `db::DbDriver`; `hale check`
-clean in-repo.
+No open contract deviations (one open limitation, below). Satisfies
+`db::DbDriver`; `hale check` clean in-repo.
 
 ## [2026-12-06] Channel binding hashes the certificate with SHA-256 only — [OPEN]
 

@@ -6,11 +6,11 @@
 # its container and files on exit.
 #
 #   realtime/nats/tests/tls_live.sh            # hale on PATH, docker
-#   NATS_IMAGE=nats:2.11-alpine PORT=14243 realtime/nats/tests/tls_live.sh
+#   NATS_IMAGE=nats:2.11-alpine POND_NATS_TLS_LIVE_PORT=14243 realtime/nats/tests/tls_live.sh
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 image=${NATS_IMAGE:-nats:2.11-alpine}
-port=${PORT:-14243}
+port=${POND_NATS_TLS_LIVE_PORT:-14243}
 work=$(mktemp -d)
 name="pond-nats-tls-$$"
 cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$work"; }
