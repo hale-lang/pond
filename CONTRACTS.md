@@ -14,7 +14,7 @@ choose their own aliases per F.25.
 
 ---
 
-## 2026-12-06 status note — TLS options through every dial, SCRAM channel binding (hale after 0.39.0)
+## 2026-12-06 status note — TLS options through every dial, SCRAM channel binding (hale 0.40.0)
 
 - **Additions, no older surface changed; one default moved (the TLS
   groups, hale's):** every lib that dials TLS itself takes a
@@ -41,11 +41,9 @@ choose their own aliases per F.25.
   SHA-512-signed certificate cannot be bound (`FRICTION.log § pond/pq`).
   A failed upgrade's `tls` error, and NATS's `handshake` error, now carry
   the runtime's reason.
-- **Requires** hale with `std::io::tls::Options` (merged after v0.39.0,
-  hale `67df16b5`): on hale 0.39.x these libs build only with it.
-  Verified against hale built at `67df16b5`; the pin is its first
-  nightly, `0.39.1-nightly.20261206` (`README.md`). Postgres 17 and
-  nats-server 2.11, both
+- **Requires** hale v0.40.0 or later (`std::io::tls::Options`, hale
+  `67df16b5`; `README.md`). Verified against hale v0.40.0, Postgres 17
+  and nats-server 2.11, both
   over TLS with client certificates required (`pq/tests/tls_live.sh`,
   `realtime/nats/tests/tls_live.sh`).
 - hale's vendored copy (`dna/core/pond/`) re-vendors after this lands.

@@ -1,6 +1,6 @@
 # pond/websocket — RFC 6455 client + server-side upgrade
 
-> **Requires hale 0.39.1-nightly.20261206 (`nightly-2026-12-06`) or later** for `tls_options`
+> **Requires hale v0.40.0 or later** for `tls_options`
 > (`std::io::tls::Options`, hale RFC #2298 P2; 2026-12-06).
 
 > **Upstream unblock (hale > v0.11.9):** `std::http` now ships the

@@ -35,8 +35,7 @@ use. Each lib lives at its own path under `vendor/pond/`.
 > baseline is hale 0.36.0 (2026-11-19); a library that needs more says
 > so in its own README. The libraries that dial TLS (`realtime/nats`,
 > `pq`, `http/client`, `websocket`, `agent/llm`) need hale's
-> `std::io::tls::Options` (RFC #2298 P2, merged after v0.39.0): hale
-> 0.39.1-nightly.20261206 (`nightly-2026-12-06`) or later. [`CONTRACTS.md`](./CONTRACTS.md) records
+> `std::io::tls::Options` (RFC #2298 P2): hale v0.40.0 or later. [`CONTRACTS.md`](./CONTRACTS.md) records
 > verification commits, and [`COMPILER-BUGS.md`](./COMPILER-BUGS.md)
 > carries reproduced compiler defects with their own baselines.
 
