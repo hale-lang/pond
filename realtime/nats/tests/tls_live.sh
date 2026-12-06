@@ -2,14 +2,18 @@
 # NATS over TLS against a real nats-server (tls_live_test.hl): a throwaway
 # CA, a server certificate for localhost, a client certificate; a
 # nats-server in a container of its own with JetStream and TLS on,
-# requiring a client certificate the CA signed (`verify: true`). Removes
+# requiring a client certificate the CA signed (`verify: true`), its
+# curves set to offer hybrid post-quantum X25519MLKEM768 first
+# (`curve_preferences`, nats-server 2.12 or later; 2.11 does not know the
+# name and offers none by default), so a client whose OpenSSL has it (3.5
+# or later) negotiates it. Removes
 # its container and files on exit.
 #
 #   realtime/nats/tests/tls_live.sh            # hale on PATH, docker
-#   NATS_IMAGE=nats:2.11-alpine POND_NATS_TLS_LIVE_PORT=14243 realtime/nats/tests/tls_live.sh
+#   NATS_IMAGE=nats:2.12 POND_NATS_TLS_LIVE_PORT=14243 realtime/nats/tests/tls_live.sh
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-image=${NATS_IMAGE:-nats:2.11-alpine}
+image=${NATS_IMAGE:-nats:2.12-alpine}
 port=${POND_NATS_TLS_LIVE_PORT:-14243}
 work=$(mktemp -d)
 name="pond-nats-tls-$$"
@@ -34,6 +38,7 @@ tls {
   key_file: "/certs/server.key"
   ca_file: "/certs/ca.crt"
   verify: true
+  curve_preferences: ["X25519MLKEM768", "X25519", "CurveP256"]
 }
 CONF
 chmod 0644 "$work"/*

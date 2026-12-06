@@ -4,13 +4,17 @@
 # container of its own with TLS on, SCRAM passwords, and every TLS
 # connection required to present a client certificate the CA signed
 # (pg_hba `hostssl ... scram-sha-256 clientcert=verify-ca`), so the server
-# offers SCRAM-SHA-256-PLUS. Removes its container and files on exit.
+# offers SCRAM-SHA-256-PLUS. Its key exchange groups are set to offer
+# hybrid post-quantum X25519MLKEM768 first (`ssl_groups`, Postgres 18 or
+# later; Postgres 17 and earlier offer P-256 alone, whatever the client
+# asks), so a client whose OpenSSL has it (3.5 or later) negotiates it.
+# Removes its container and files on exit.
 #
 #   pq/tests/tls_live.sh            # hale on PATH, docker
-#   POND_PG_IMAGE=postgres:17 POND_PG_TLS_LIVE_PORT=15544 pq/tests/tls_live.sh
+#   POND_PG_IMAGE=postgres:18 POND_PG_TLS_LIVE_PORT=15544 pq/tests/tls_live.sh   # 18 or later
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-image=${POND_PG_IMAGE:-postgres:17-alpine}
+image=${POND_PG_IMAGE:-postgres:18-alpine}
 port=${POND_PG_TLS_LIVE_PORT:-15544}
 password=pond-tls-test
 work=$(mktemp -d)
@@ -40,7 +44,7 @@ docker run -d --rm --name "$name" -p "127.0.0.1:$port:5432" \
     chown -R postgres /certs && chmod 0600 /certs/server.key
     exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt \
       -c ssl_key_file=/certs/server.key -c ssl_ca_file=/certs/ca.crt -c hba_file=/certs/pg_hba.conf \
-      -c password_encryption=scram-sha-256' >/dev/null
+      -c password_encryption=scram-sha-256 -c ssl_groups=X25519MLKEM768:X25519:prime256v1' >/dev/null
 for i in $(seq 1 60); do
   docker exec "$name" pg_isready -h localhost -U postgres >/dev/null 2>&1 && \
     docker logs "$name" 2>&1 | grep -q 'database system is ready to accept connections' && break

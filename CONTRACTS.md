@@ -61,7 +61,8 @@ choose their own aliases per F.25.
 - **Known warning, no surface change:** `hale build` of any program
   holding a `NatsConn` warns that `NatsInbound` has no subscriber
   (`FRICTION.log § pond/realtime/nats`; `COMPILER-BUGS.md` § 14 for
-  `hale check` not showing it).
+  `hale check` not showing it, an entry removed 2026-12-06 when hale
+  v0.40.0 fixed it).
 
 ## 2026-11-26 status note — `realtime/nats`: JetStream publishes with headers, stream and consumer state (hale 0.38.0)
 

@@ -98,12 +98,19 @@ type LlmDoneMsg  { payload: LlmResponse; }
 topic LlmChunk { payload: LlmChunkMsg; subject: "agent.llm.chunk"; }
 topic LlmDone  { payload: LlmDoneMsg;  subject: "agent.llm.done";  }
 
-// Free-fn kernels — same shapes; the methods wrap these. Also a
-// public value-channel entry point.
+// Free-fn kernels — same shapes; the methods wrap the `_with` ones,
+// passing their `tls_options`. Also a public value-channel entry point.
+fn anthropic_complete_with(api_key, base_url, req, max_body, tls: std::io::tls::Options)
+    -> LlmResponse fallible(LlmError);
+fn openai_complete_with(api_key, base_url, req, max_body, tls: std::io::tls::Options)
+    -> LlmResponse fallible(LlmError);
+// the same, dialled with llm_default_tls()
 fn anthropic_complete(api_key, base_url, req, max_body)
     -> LlmResponse fallible(LlmError);
 fn openai_complete(api_key, base_url, req, max_body)
     -> LlmResponse fallible(LlmError);
+// a client's tls_options when none is given: hale's groups, TLS 1.2 at least
+fn llm_default_tls() -> std::io::tls::Options;
 ```
 
 ### Wire subjects — compatibility contract

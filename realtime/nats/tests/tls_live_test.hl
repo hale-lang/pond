@@ -60,8 +60,8 @@ fn main() {
     std::test::assert(!unverified.open(), "a server the system store does not know: refused");
 
     // hybrid post-quantum key exchange alone: negotiated where the linked
-    // OpenSSL has X25519MLKEM768 (3.5 or later; nats-server offers it),
-    // refused where not
+    // OpenSSL has X25519MLKEM768 (3.5 or later; tls_live.sh's nats-server
+    // offers it), refused by name where not
     // (the group handed over as a value: `hale build` refuses a literal
     // group the linked OpenSSL lacks, at codegen, and this test is to see
     // it refused at run time, by name)
