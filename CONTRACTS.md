@@ -46,6 +46,10 @@ choose their own aliases per F.25.
   and nats-server 2.11, both
   over TLS with client certificates required (`pq/tests/tls_live.sh`,
   `realtime/nats/tests/tls_live.sh`).
+- **`realtime/nats`:** the 2026-11-26 note's known warning is gone. `types.hl`
+  claims `count subscribers(topic NatsInbound) >= 0` (a library claim, hale
+  v0.40.0 #2262), so no program holding a `NatsConn` warns, and `verify`,
+  which reports it on v0.40.0, stays clean.
 - hale's vendored copy (`dna/core/pond/`) re-vendors after this lands.
 
 ## 2026-11-26 status note — `realtime/nats`: a stream's creation time (hale 0.38.0)

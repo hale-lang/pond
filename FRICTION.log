@@ -4171,7 +4171,15 @@ warns "subscribed but never published": its messages arrive through
 `__local_dispatch`, which the checker cannot see. That is true by
 design.
 
-## NatsInbound warns in every program that holds a NatsConn — [OPEN, blocked on the compiler] (2026-11-26)
+## NatsInbound warns in every program that holds a NatsConn — [CLOSED 2026-12-06] (2026-11-26)
+
+**Resolution (2026-12-06, hale v0.40.0).** hale #2262 made a count
+claim answer rule 9: `types.hl` now claims
+`count subscribers(topic NatsInbound) >= 0` beside the topic, a library
+claim that travels with the import, so no program holding a `NatsConn`
+warns, and check, verify and build agree (COMPILER-BUGS.md § 14, fixed
+by the same release). The history below stands.
+
 
 `hale build` of any program holding a `NatsConn` (pond's own
 `examples/bridge`, hale-lang/voice's api, node and brain) warns:

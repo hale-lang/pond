@@ -198,16 +198,14 @@ bus's encoding.
 
 A program without `untyped` (the default "") behaves as before.
 
-**A build warning every NatsConn program gets.** `hale build` of a
-program holding a `NatsConn` warns `bus topic nats::NatsInbound is
-published but has no subscriber`, whether it sets `untyped` or not: the
-conn declares the publish, and hale has no way to say a library's topic
-is optional (`FRICTION.log § pond/realtime/nats`, "NatsInbound warns in
-every program that holds a NatsConn"). Without `untyped` it is harmless,
-since nothing is ever published there. With `untyped` it is the warning
-to heed: subscribe `nats::NatsInbound`, or pulled messages are never
-acknowledged and come again. `hale check` and `hale verify` do not show
-it (`COMPILER-BUGS.md` § 14).
+**`NatsInbound` may go unsubscribed.** The conn declares
+`publish NatsInbound` whether a program sets `untyped` or not, and
+`types.hl` claims `count subscribers(topic NatsInbound) >= 0`, which
+answers placement rule 9 (hale v0.40.0, #2262): no program holding a
+`NatsConn` warns for it, under `check`, `verify` or `build`. A program
+that sets `untyped` must still subscribe `nats::NatsInbound`, or pulled
+messages are never acknowledged and come again; no build-time rule can
+tell that, since `untyped` is a runtime param.
 
 ## NatsPublisher — publish only
 

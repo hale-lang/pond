@@ -664,7 +664,12 @@ cases use that form with counts verified to fit i64. The source fixture and
 generator comments keep the reason visible.
 
 
-## 14. `hale check` and `hale verify` miss a rule-9 warning `hale build` reports — low
+## 14. `hale check` and `hale verify` miss a rule-9 warning `hale build` reports — FIXED in hale v0.40.0 (#2262)
+
+Fixed: on v0.40.0 `check`, `verify` and `build` all report it, and a
+`count subscribers(topic T) >= 0` claim answers it (realtime/nats now
+states one). Kept below until the next re-baseline removes closed entries.
+
 
 Reproduced 2026-11-26 against hale `0.38.0` at
 `096e84204267c226096fb309f54551a3dae396c7` (and already on `0.32.0`
