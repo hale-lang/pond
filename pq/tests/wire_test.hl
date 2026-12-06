@@ -401,4 +401,38 @@ fn main() {
     let detail = wire::pool_tls_mismatch_detail(2, false, true);
     std::test::assert(std::str::index_of(detail, "2") >= 0,
         "pool_tls_mismatch_detail names the offending connection index");
+
+    // ---- channel_binding (SCRAM-SHA-256-PLUS) ----
+    std::test::assert(wire::is_valid_channel_binding("disable") && wire::is_valid_channel_binding("prefer")
+        && wire::is_valid_channel_binding("require"), "three channel_binding values");
+    std::test::assert(!wire::is_valid_channel_binding("allow"), "and no other");
+    // scram_binding(mode, tls, offers_plus, have_hash)
+    std::test::assert_eq_str(wire::scram_binding("disable", true, true, true), "n", "disable never binds");
+    std::test::assert_eq_str(wire::scram_binding("prefer", false, true, true), "n", "prefer without TLS: plain");
+    std::test::assert_eq_str(wire::scram_binding("prefer", true, true, true), "plus", "prefer over TLS, offered: -PLUS");
+    std::test::assert_eq_str(wire::scram_binding("prefer", true, false, true), "y", "prefer over TLS, not offered: y,,");
+    std::test::assert_eq_str(wire::scram_binding("prefer", true, true, false), "n", "prefer with no certificate hash: plain");
+    std::test::assert_eq_str(wire::scram_binding("require", true, true, true), "plus", "require, met");
+    std::test::assert_eq_str(wire::scram_binding("require", false, true, true), "refuse", "require without TLS: refused");
+    std::test::assert_eq_str(wire::scram_binding("require", true, false, true), "refuse", "require, not offered: refused");
+    std::test::assert_eq_str(wire::scram_binding("require", true, true, false), "refuse", "require, no hash: refused");
+    // the SASL mechanism list, and the mechanism the initial message names
+    let mb = std::bytes::BytesBuilder { initial_cap: 64 };
+    mb.append(std::bytes::from_int(82));
+    wire::be32_append(mb, 0);
+    wire::be32_append(mb, 10);
+    mb.append_str("SCRAM-SHA-256-PLUS");
+    mb.append(std::bytes::from_int(0));
+    mb.append_str("SCRAM-SHA-256");
+    mb.append(std::bytes::from_int(0));
+    mb.append(std::bytes::from_int(0));
+    let mechs = mb.snapshot() or raise;
+    std::test::assert(wire::sasl_offers(mechs, len(mechs), "SCRAM-SHA-256-PLUS"), "-PLUS offered");
+    std::test::assert(wire::sasl_offers_scram_sha256(mechs, len(mechs)), "and plain");
+    std::test::assert(!wire::sasl_offers(mechs, len(mechs), "SCRAM-SHA-1"), "nothing else");
+    let initial = wire::build_sasl_initial_as("SCRAM-SHA-256-PLUS", "p=tls-server-end-point,,n=,r=x");
+    // 'p', its length, then the mechanism's name and its NUL
+    std::test::assert_eq_str(std::str::from_bytes(std::bytes::slice(initial, 5, 23)), "SCRAM-SHA-256-PLUS",
+        "the initial message names -PLUS");
+    std::test::assert_eq_int(std::bytes::at(initial, 23) or -1, 0, "its name ends there");
 }

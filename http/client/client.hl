@@ -82,8 +82,8 @@ fn __dial(host: String, port: Int) -> Int fallible(HttpError) {
 // lotus_tls_connect from the host argument (the TLS substrate
 // uses the host string both for the TCP connect and for
 // SSL_set_tlsext_host_name + SSL_set1_host).
-fn __dial_tls(host: String, port: Int) -> Int fallible(HttpError) {
-    let handle = std::io::tls::connect(host, port)
+fn __dial_tls(host: String, port: Int, tls: std::io::tls::Options) -> Int fallible(HttpError) {
+    let handle = std::io::tls::connect_with(host, port, tls)
     or __raise_connect(err, host, port);
     std::io::tls::set_nodelay(handle, true) or discard; // kill Nagle (best-effort)
     return handle;
@@ -98,14 +98,15 @@ fn __dial_tls(host: String, port: Int) -> Int fallible(HttpError) {
 fn __round_trip_oneshot(
     req: Request,
     user_agent: String,
-    max_body: Int
+    max_body: Int,
+    tls: std::io::tls::Options
 ) -> Response fallible(HttpError) {
     let host = req.url.host;
     let port = req.url.port;
     let is_tls = req.url.scheme == "https";
     let mut handle = -1;
     if is_tls {
-        handle = __dial_tls(host, port) or raise;
+        handle = __dial_tls(host, port, tls) or raise;
     } else {
         handle = __dial(host, port) or raise;
     }
@@ -132,7 +133,8 @@ fn __round_trip_with_retry(
     req: Request,
     user_agent: String,
     max_body: Int,
-    max_retries: Int
+    max_retries: Int,
+    tls: std::io::tls::Options
 ) -> Response fallible(HttpError) {
     let mut attempt = 0;
     let mut last_err = HttpError {
@@ -143,7 +145,7 @@ fn __round_trip_with_retry(
     let max_attempts = max_retries + 1;
     let mut backoff_ms = 50;
     while attempt < max_attempts {
-        let resp = __round_trip_oneshot(req, user_agent, max_body)
+        let resp = __round_trip_oneshot(req, user_agent, max_body, tls)
         or __retry_err_capture(err);
         if resp.status > 0 && resp.status < 500 {
             return resp;
@@ -214,6 +216,13 @@ fn __check_scheme(scheme: String) -> Int fallible(HttpError) {
     };
 }
 
+/// The TLS an https request is made with when none is given: the
+/// linked OpenSSL's groups, hybrid post-quantum first where it has them,
+/// and TLS 1.2 at least, as before (std::io::tls::Options).
+fn default_tls() -> std::io::tls::Options {
+    return std::io::tls::Options { min_version: "1.2" };
+}
+
 fn get(url_str: String) -> Response fallible(HttpError) {
     let u = parse_url(url_str) or raise;
     let _ = __check_scheme(u.scheme) or raise;
@@ -223,7 +232,7 @@ fn get(url_str: String) -> Response fallible(HttpError) {
         headers: "",
         body: b""
     };
-    return __round_trip_oneshot(req, DEFAULT_USER_AGENT, DEFAULT_MAX_BODY) or raise;
+    return __round_trip_oneshot(req, DEFAULT_USER_AGENT, DEFAULT_MAX_BODY, default_tls()) or raise;
 }
 
 fn post(url_str: String, body: Bytes, content_type: String) -> Response fallible(HttpError) {
@@ -236,12 +245,12 @@ fn post(url_str: String, body: Bytes, content_type: String) -> Response fallible
         headers: headers,
         body: body
     };
-    return __round_trip_oneshot(req, DEFAULT_USER_AGENT, DEFAULT_MAX_BODY) or raise;
+    return __round_trip_oneshot(req, DEFAULT_USER_AGENT, DEFAULT_MAX_BODY, default_tls()) or raise;
 }
 
 fn request(req: Request) -> Response fallible(HttpError) {
     let _ = __check_scheme(req.url.scheme) or raise;
-    return __round_trip_oneshot(req, DEFAULT_USER_AGENT, DEFAULT_MAX_BODY) or raise;
+    return __round_trip_oneshot(req, DEFAULT_USER_AGENT, DEFAULT_MAX_BODY, default_tls()) or raise;
 }
 
 // =====================================================================
@@ -288,6 +297,12 @@ locus Client {
         // (so existing Client users — pond's LLM clients — are unaffected).
         keep_alive: Bool = false;
 
+        // The TLS an https request is made with (std::io::tls::Options):
+        // key-exchange groups, minimum version, the CA to verify the
+        // server against instead of the system's, a client certificate
+        // and key, ALPN. `default_tls()` unless set.
+        tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
+
         // Pool state — fixed-cap parallel arrays. -1 fd means "empty slot".
         // `tls` distinguishes a raw TCP fd from a TLS handle so close() routes
         // correctly. Slot 0 is most-recently-used.
@@ -313,7 +328,7 @@ locus Client {
         let _ = __check_scheme(req.url.scheme) or raise;
         if self.keep_alive { return self.__pooled(req) or raise; }
         return __round_trip_with_retry(
-            req, self.user_agent, self.max_body, self.max_retries
+            req, self.user_agent, self.max_body, self.max_retries, self.tls_options
         ) or raise;
     }
 
@@ -340,7 +355,7 @@ locus Client {
         let mut attempt = 0;
         let max_attempts = self.max_retries + 1;
         while attempt < max_attempts {
-            let fd = __dial_nd(host, port, is_tls);
+            let fd = __dial_nd(host, port, is_tls, self.tls_options);
             if fd >= 0 {
                 let ex = __exchange_on_handle(fd, is_tls, req, self.user_agent, self.max_body);
                 if ex.ok && ex.resp.status < 500 {

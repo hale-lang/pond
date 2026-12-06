@@ -66,6 +66,31 @@ fn main() {
         "6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=",
         "ServerSignature v= [RFC 7677 §3]");
 
+    // ---- with the channel (compute_client_final_bound) ----
+    // "n,," and no data is compute_client_final exactly
+    let unbound = scram::compute_client_final_bound(password, client_first_bare, server_first, "n,,", b"");
+    std::test::assert_eq_str(unbound.client_final, cf.client_final, "n,, is the RFC 7677 client-final");
+    std::test::assert_eq_str(unbound.server_sig_b64, cf.server_sig_b64, "and its server signature");
+    // "y,,": c=eSws, a different proof (the header is in AuthMessage)
+    let could = scram::compute_client_final_bound(password, client_first_bare, server_first,
+        scram::gs2_header_for("y"), b"");
+    std::test::assert(std::str::starts_with(could.client_final, "c=eSws,r="), "y,, is c=eSws: " + could.client_final);
+    std::test::assert(could.client_final != cf.client_final, "and its proof differs");
+    // SCRAM-SHA-256-PLUS: c= is the header and the certificate's hash
+    let hash = std::crypto::sha256(std::bytes::from_string("a certificate's DER"));
+    let bound = scram::compute_client_final_bound(password, client_first_bare, server_first,
+        scram::gs2_header_for("plus"), hash);
+    let want_c = std::text::base64::encode(std::bytes::concat(
+        std::bytes::from_string("p=tls-server-end-point,,"), hash));
+    std::test::assert(std::str::starts_with(bound.client_final, "c=" + want_c + ",r="),
+        "-PLUS binds the certificate hash: " + bound.client_final);
+    std::test::assert(bound.server_sig_b64 != cf.server_sig_b64, "the server signature binds it too");
+    std::test::assert_eq_str(scram::gs2_header_for("n"), "n,,", "n,, otherwise");
+    // the nonce check holds bound as unbound
+    std::test::assert(!scram::compute_client_final_bound(password, client_first_bare,
+        "r=someoneelse,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096", "n,,", b"").ok,
+        "a foreign nonce is refused bound too");
+
     // ---- server signature verification (v=) ----
     let server_final = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=";
     std::test::assert(scram::verify_server_final(server_final, cf.server_sig_b64),

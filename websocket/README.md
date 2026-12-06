@@ -1,5 +1,8 @@
 # pond/websocket — RFC 6455 client + server-side upgrade
 
+> **Requires hale 0.39.1-nightly.20261206 (`nightly-2026-12-06`) or later** for `tls_options`
+> (`std::io::tls::Options`, hale RFC #2298 P2; 2026-12-06).
+
 > **Upstream unblock (hale > v0.11.9):** `std::http` now ships the
 > connection-takeover surface this library's server side was
 > waiting on — `req.conn_fd` + `Response { takeover: true }` +
@@ -210,7 +213,13 @@ down the socket. After `close()`, `connected` is false and
 
 Accepts `ws://host[:port]/path` and `wss://host[:port]/path`.
 Default ports: 80 for `ws`, 443 for `wss`. `wss` routes through
-`std::io::tls::connect`; `ws` through `std::io::tcp::connect`.
+`std::io::tls::connect_with` with `WsClient.tls_options`
+(`std::io::tls::Options`): `groups` (OpenSSL group names; by default `X25519MLKEM768:X25519:P-256`,
+the hybrid post-quantum exchange first where the linked OpenSSL has it,
+3.5 or later, and dropped where it does not), `min_version` (`"1.2"`
+here, as before), `ca_file` (a PEM CA to verify the server against
+instead of the system store), `client_cert` / `client_key` and `alpn`. `ws` routes through
+`std::io::tcp::connect`.
 
 IPv6 literal hosts (`[::1]:8080`) are not parsed at v1 — see
 FRICTION.log.

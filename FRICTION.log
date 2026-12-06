@@ -3624,6 +3624,19 @@ cleared by the v0.11.12 analysis improvements, no source change.
 No open contract deviations. Satisfies `db::DbDriver`; `hale check`
 clean in-repo.
 
+## [2026-12-06] Channel binding hashes the certificate with SHA-256 only — [OPEN]
+
+`channel_binding` (`prefer`/`require`) binds SCRAM-SHA-256-PLUS to the
+TLS channel with tls-server-end-point (RFC 5929): the hash of the server
+certificate. RFC 5929 hashes with the certificate's own signature hash,
+SHA-256 for one signed with SHA-256, SHA-1 or MD5, but SHA-384 or SHA-512
+for one signed with those. hale exposes only
+`std::io::tls::peer_cert_sha256`, so a server whose certificate is signed
+with SHA-384 or SHA-512 fails the exchange (`auth_failed`, "channel
+binding check failed") under `prefer` or `require`. `disable`, the
+default, is unaffected. Unblocks when the runtime exposes the
+certificate's DER or its signature algorithm.
+
 ## [2026-07-14] TLS via SSLRequest + `sslmode` param (daydream-dvl)
 
 pq now speaks STARTTLS-style pgwire TLS so it can reach servers that
@@ -4100,6 +4113,13 @@ seed. Neither hale's stdlib nor `pond/crypto` has ed25519 (pond/crypto
 has SHA-2, HMAC and random bytes). user/pass and token are supported. NKey
 becomes a CONNECT field (`nkey`, `sig`) plus the signature, once
 ed25519 exists.
+
+**Update (2026-12-06).** The blocker is gone: hale's stdlib signs
+Ed25519 (`std::crypto::ed25519_sign`). NKey is still not wired, and is
+now a choice, not a gap: it is classical and authenticates the client
+only, while the quantum-relevant part of a NATS connection is TLS's key
+exchange, which `tls_options` makes hybrid post-quantum (X25519MLKEM768)
+where the linked OpenSSL has it (hale RFC #2298).
 
 ## Memory shapes the connection avoids — [OPEN, worked around] (2026-09-24)
 

@@ -1,5 +1,8 @@
 # pond/http/client — HTTP/1.1 client with pooling and retry
 
+> **Requires hale 0.39.1-nightly.20261206 (`nightly-2026-12-06`) or later** for `tls_options`
+> (`std::io::tls::Options`, hale RFC #2298 P2; 2026-12-06).
+
 > **Promoted**: this client was promoted into the hale stdlib as
 > `std::http` (client + router, 2026-07-17) — new code should use
 > `std::http::get` / `std::http::Client` directly, and this copy
@@ -28,6 +31,14 @@ between plain TCP and TLS at connect time, and the
 internal `__HttpConn` wrapper dispatches `send_bytes` /
 `recv_bytes` to the right substrate. Hostnames resolve via
 getaddrinfo (`std::io::tcp::connect`, upstream C6).
+
+**TLS options.** `Client.tls_options: std::io::tls::Options` is what an
+https request is made with (`std::io::tls::connect_with`), pooled or
+not: `groups` (OpenSSL group names; by default `X25519MLKEM768:X25519:P-256`,
+the hybrid post-quantum exchange first where the linked OpenSSL has it,
+3.5 or later, and dropped where it does not), `min_version` (`"1.2"`
+here, as before), `ca_file` (a PEM CA to verify the server against
+instead of the system store), `client_cert` / `client_key` and `alpn`. The free fns use `default_tls()`, the same defaults.
 
 Suggested import alias: `http`.
 

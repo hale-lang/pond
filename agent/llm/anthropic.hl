@@ -43,6 +43,12 @@ locus AnthropicClient {
         base_url: String = "https://api.anthropic.com";
         default_model: String = "claude-opus-4-7";
         max_body: Int = 16777216; // 16 MiB response cap
+        // the TLS an https base_url is dialed with (std::io::tls::Options):
+        // key-exchange groups (hybrid post-quantum first where the linked
+        // OpenSSL has them), minimum version, the CA to verify the server
+        // against instead of the system's, a client certificate and key,
+        // ALPN. TLS 1.2 at least, as before (`llm_default_tls`).
+        tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
     }
     bus {
         publish "agent.llm.chunk" of type LlmChunkMsg;
@@ -58,11 +64,12 @@ locus AnthropicClient {
         if len(req.model) == 0 {
             req.model = self.default_model;
         }
-        return anthropic_complete(
+        return anthropic_complete_with(
             self.api_key,
             self.base_url,
             req,
-            self.max_body
+            self.max_body,
+            self.tls_options
         ) or raise;
     }
 
@@ -95,7 +102,8 @@ locus AnthropicClient {
             self.api_key,
             self.base_url,
             req,
-            self.max_body
+            self.max_body,
+            self.tls_options
         ) or "__SSE_FAIL";
         if body == "__SSE_FAIL" {
             // Connect/HTTP/vendor failure — publish a sentinel
@@ -234,7 +242,7 @@ fn __split_http(raw: String) -> __HttpSplit {
 
 // __LlmStream — transport-agnostic stream wrapper. Mode 0 is
 // plain TCP (`fd` is a connected socket); mode 1 is TLS over
-// system OpenSSL (`handle` is a `std::io::tls::connect`
+// system OpenSSL (`handle` is a `std::io::tls::connect_with`
 // handle, which wraps its own TCP fd internally). The helper
 // fns below route `send` / `recv_bytes` / `close` through the
 // right substrate per mode.
@@ -249,7 +257,7 @@ type __LlmStream {
     kind: Int = 0; // 0 = plain TCP, 1 = TLS (`mode` is a reserved
     //    keyword in Hale, so `kind` here)
     fd: Int = -1; // plain-mode connection fd
-    handle: Int = -1; // TLS-mode handle (from std::io::tls::connect)
+    handle: Int = -1; // TLS-mode handle (from std::io::tls::connect_with)
 }
 
 fn __stream_send(s: __LlmStream, wire: String) -> Int {
@@ -308,8 +316,15 @@ fn __drain_stream(s: __LlmStream, max_total: Int) -> String {
     return std::str::builder_finish(buf);
 }
 
+/// The TLS an LLM client's https dial is made with when none is given:
+/// the linked OpenSSL's groups, hybrid post-quantum first where it has
+/// them, and TLS 1.2 at least, as before (std::io::tls::Options).
+fn llm_default_tls() -> std::io::tls::Options {
+    return std::io::tls::Options { min_version: "1.2" };
+}
+
 // __connect_or_llm_err — wrap std::io::tcp::connect /
-// std::io::tls::connect so the IoError fallible surface
+// std::io::tls::connect_with (with `tls`) so the IoError fallible surface
 // becomes an LlmError on failure. Routes by scheme — `https`
 // picks TLS (mode 1), anything else picks plain TCP (mode 0).
 //
@@ -322,10 +337,11 @@ fn __drain_stream(s: __LlmStream, max_total: Int) -> String {
 fn __connect_or_llm_err(
     scheme: String,
     host: String,
-    port: Int
+    port: Int,
+    tls: std::io::tls::Options
 ) -> __LlmStream fallible(LlmError) {
     if scheme == "https" {
-        let h = std::io::tls::connect(host, port) or - 1;
+        let h = std::io::tls::connect_with(host, port, tls) or - 1;
         if h < 0 {
             fail LlmError {
                 kind: "http",
@@ -418,6 +434,17 @@ fn anthropic_complete(
     req: LlmRequest,
     max_body: Int
 ) -> LlmResponse fallible(LlmError) {
+    return anthropic_complete_with(api_key, base_url, req, max_body, llm_default_tls()) or raise;
+}
+
+/// `anthropic_complete`, its https dial made with `tls` (std::io::tls::Options).
+fn anthropic_complete_with(
+    api_key: String,
+    base_url: String,
+    req: LlmRequest,
+    max_body: Int,
+    tls: std::io::tls::Options
+) -> LlmResponse fallible(LlmError) {
     if len(api_key) == 0 {
         fail LlmError {
             kind: "missing_api_key",
@@ -426,7 +453,7 @@ fn anthropic_complete(
         };
     }
     let u = __parse_base_url(base_url) or raise;
-    let s = __connect_or_llm_err(u.scheme, u.host, u.port) or raise;
+    let s = __connect_or_llm_err(u.scheme, u.host, u.port, tls) or raise;
 
     let body_json = __build_anthropic_body(req, false);
     let wire = __anthropic_build_http(
@@ -473,7 +500,8 @@ fn __anthropic_fetch_sse(
     api_key: String,
     base_url: String,
     req: LlmRequest,
-    max_body: Int
+    max_body: Int,
+    tls: std::io::tls::Options
 ) -> String fallible(LlmError) {
     if len(api_key) == 0 {
         fail LlmError {
@@ -483,7 +511,7 @@ fn __anthropic_fetch_sse(
         };
     }
     let u = __parse_base_url(base_url) or raise;
-    let s = __connect_or_llm_err(u.scheme, u.host, u.port) or raise;
+    let s = __connect_or_llm_err(u.scheme, u.host, u.port, tls) or raise;
 
     let body_json = __build_anthropic_body(req, true);
     let wire = __anthropic_build_http(

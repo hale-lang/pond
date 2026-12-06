@@ -32,9 +32,9 @@ fn __close_handle(handle: Int, is_tls: Bool) {
 
 // Connect + set TCP_NODELAY (kill Nagle — up to ~40ms on small writes). Returns
 // the handle, or -1 on connect failure (the pooled path retries).
-fn __dial_nd(host: String, port: Int, is_tls: Bool) -> Int {
+fn __dial_nd(host: String, port: Int, is_tls: Bool, tls: std::io::tls::Options) -> Int {
     if is_tls {
-        let h = std::io::tls::connect(host, port) or - 1;
+        let h = std::io::tls::connect_with(host, port, tls) or - 1;
         if h < 0 { return -1; }
         std::io::tls::set_nodelay(h, true) or discard;
         return h;
