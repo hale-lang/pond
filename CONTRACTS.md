@@ -42,10 +42,11 @@ choose their own aliases per F.25.
   A failed upgrade's `tls` error, and NATS's `handshake` error, now carry
   the runtime's reason.
 - **Requires** hale v0.40.0 or later (`std::io::tls::Options`, hale
-  `67df16b5`; `README.md`). Verified against hale v0.40.0, Postgres 17
-  and nats-server 2.11, both
-  over TLS with client certificates required (`pq/tests/tls_live.sh`,
-  `realtime/nats/tests/tls_live.sh`).
+  `67df16b5`; `README.md`). Verified against hale v0.40.0, Postgres 18
+  and nats-server 2.12, both over TLS with client certificates required
+  and offering X25519MLKEM768 first (`pq/tests/tls_live.sh`,
+  `realtime/nats/tests/tls_live.sh`): the hybrid group negotiated where
+  the linked OpenSSL is 3.5 or later, refused by name where it is not.
 - **`realtime/nats`:** the 2026-11-26 note's known warning is gone. `types.hl`
   claims `count subscribers(topic NatsInbound) >= 0` (a library claim, hale
   v0.40.0 #2262), so no program holding a `NatsConn` warns, and `verify`,

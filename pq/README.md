@@ -53,7 +53,13 @@ exchange first where the linked OpenSSL has it, 3.5 or later, and
 dropped where it does not), `min_version` (`"1.2"` here, as before),
 `ca_file` (sslrootcert), `client_cert` / `client_key` (sslcert /
 sslkey, for a server with `clientcert=verify-ca`) and `alpn`. A failed
-handshake's error (`kind: "tls"`) says why, as the runtime does.
+handshake's error (`kind: "tls"`) says why, as the runtime does. The
+server picks the group. Postgres 17 and earlier offer one curve,
+`ssl_ecdh_curve` (P-256 by default), which cannot name a hybrid group;
+one set to a curve pq does not offer (P-384, say) refuses pq's default
+list. The hybrid exchange needs Postgres 18 or later with `ssl_groups`
+naming it, on an OpenSSL that has it (`tests/tls_live.sh` sets
+`X25519MLKEM768:X25519:prime256v1`).
 
 **Channel binding:** `channel_binding` (libpq's) binds SCRAM to the TLS
 channel with SCRAM-SHA-256-PLUS (tls-server-end-point, RFC 5929): the
