@@ -147,7 +147,8 @@ locus PgConn {
         }
         if self.channel_binding == "require" && !sslmode_wants_tls(self.sslmode) {
             return db::Status { ok: false, err: db::DbError { kind: "config",
-                engine_code: 0, detail: "channel_binding=require needs TLS, and sslmode=disable never asks for it" } };
+                engine_code: 0,
+                detail: "channel_binding=require needs TLS, and sslmode=disable never asks for it" } };
         }
         let mut attempt = 0;
         let mut last = db::Status {
@@ -275,8 +276,11 @@ locus PgConn {
                 self.connected = false;
                 return db::Status { ok: false, err: db::DbError { kind: "unsupported",
                     engine_code: 0, detail: "channel_binding=require cannot be met ("
-                        + (if self.tls { "the server offered: " + sasl_mechanisms(auth.body, auth.total) }
-                           else { "the connection is not TLS" }) + ")" } };
+                        + (
+                            if self.tls {
+                                "the server offered: " + sasl_mechanisms(auth.body, auth.total)
+                            }
+                            else { "the connection is not TLS" }) + ")" } };
             }
             if binding != "plus" && !sasl_offers_scram_sha256(auth.body, auth.total) {
                 self.connected = false;
@@ -296,7 +300,8 @@ locus PgConn {
             // channel, which require insists on (libpq fails it alike)
             self.connected = false;
             return db::Status { ok: false, err: db::DbError { kind: "unsupported",
-                engine_code: 0, detail: "channel_binding=require, but the server authenticated without SCRAM" } };
+                engine_code: 0,
+                detail: "channel_binding=require, but the server authenticated without SCRAM" } };
         } else if code != 0 { // MD5 (5) etc.
             self.connected = false;
             return db::Status { ok: false, err: db::DbError { kind: "unsupported",
@@ -439,7 +444,7 @@ locus PgConn {
     // method owns only the message sequencing. Fails CLOSED: any
     // framing error, a rejected password (ErrorResponse 'E'), a nonce
     // that doesn't extend the client's (RFC 5802 §5.1, enforced inside
-    // compute_client_final), or a server-signature mismatch returns
+    // compute_client_final_bound), or a server-signature mismatch returns
     // ok=false with a useful detail.
     //
     // err_kind split (F2): a read failure here (!m2/m3/m4.ok) is always

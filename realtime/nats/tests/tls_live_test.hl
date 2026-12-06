@@ -7,6 +7,9 @@
 // NATS_TLS_* variables; unset, it says so on stderr and passes.
 import ".." as nats;
 
+/// The one group the post-quantum case asks for, as a value.
+fn pq_only_group() -> String { return "X25519MLKEM768"; }
+
 fn main() {
     let url = std::env::var("NATS_TLS_URL");
     if len(url) == 0 { eprintln("tls_live_test: NATS_TLS_URL unset, skipped"); return; }
@@ -34,30 +37,51 @@ fn main() {
 
     // nats://, its server's INFO saying tls_required: upgraded the same way
     let required = nats::NatsClient { url: std::env::var("NATS_TLS_PLAIN_URL"), tls_options: mine };
-    std::test::assert(required.open(), "nats:// to a server that requires TLS: " + required.last_error);
+    std::test::assert(
+        required.open(),
+        "nats:// to a server that requires TLS: " + required.last_error,
+    );
     required.close();
 
     // refused: no client certificate; a server the system store does not know
-    let anonymous = nats::NatsClient { url: url, tls_options: std::io::tls::Options { min_version: "1.2", ca_file: ca } };
+    let anonymous = nats::NatsClient {
+        url: url,
+        tls_options: std::io::tls::Options { min_version: "1.2", ca_file: ca },
+    };
     std::test::assert(!anonymous.open(), "no client certificate: refused");
     let unverified = nats::NatsClient {
         url: url,
-        tls_options: std::io::tls::Options { min_version: "1.2", client_cert: mine.client_cert, client_key: mine.client_key },
+        tls_options: std::io::tls::Options {
+            min_version: "1.2",
+            client_cert: mine.client_cert,
+            client_key: mine.client_key,
+        },
     };
     std::test::assert(!unverified.open(), "a server the system store does not know: refused");
 
     // hybrid post-quantum key exchange alone: negotiated where the linked
     // OpenSSL has X25519MLKEM768 (3.5 or later; nats-server offers it),
     // refused where not
+    // (the group handed over as a value: `hale build` refuses a literal
+    // group the linked OpenSSL lacks, at codegen, and this test is to see
+    // it refused at run time, by name)
     let pqc = nats::NatsClient {
         url: url,
-        tls_options: std::io::tls::Options { groups: "X25519MLKEM768", ca_file: ca, client_cert: mine.client_cert, client_key: mine.client_key },
+        tls_options: std::io::tls::Options {
+            groups: pq_only_group(),
+            ca_file: ca,
+            client_cert: mine.client_cert,
+            client_key: mine.client_key,
+        },
     };
     if pqc.open() {
         eprintln("tls_live_test: X25519MLKEM768 negotiated");
         pqc.close();
     } else {
-        std::test::assert(std::str::contains(pqc.last_error, "X25519MLKEM768"), "refused at the handshake, naming it: " + pqc.last_error);
+        std::test::assert(
+            std::str::contains(pqc.last_error, "X25519MLKEM768"),
+            "refused at the handshake, naming it: " + pqc.last_error,
+        );
         eprintln("tls_live_test: X25519MLKEM768 refused here: " + pqc.last_error);
     }
 

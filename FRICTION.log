@@ -4177,8 +4177,10 @@ design.
 claim answer rule 9: `types.hl` now claims
 `count subscribers(topic NatsInbound) >= 0` beside the topic, a library
 claim that travels with the import, so no program holding a `NatsConn`
-warns, and check, verify and build agree (COMPILER-BUGS.md § 14, fixed
-by the same release). The history below stands.
+warns, and check, verify and build agree (COMPILER-BUGS.md § 14, the
+check/build split, was fixed by the same release and its entry removed).
+The cost: a program that sets `untyped` and subscribes nothing is told by
+no gate; adapter.hl's `untyped` says so. The history below stands.
 
 
 `hale build` of any program holding a `NatsConn` (pond's own

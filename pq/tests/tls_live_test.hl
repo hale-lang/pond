@@ -6,7 +6,13 @@
 // POND_PG_TLS_* variables; unset, it says so on stderr and passes.
 import ".." as pq;
 
-fn conn(port: Int, password: String, sslmode: String, tls: std::io::tls::Options, binding: String) -> pq::PgConn {
+fn conn(
+    port: Int,
+    password: String,
+    sslmode: String,
+    tls: std::io::tls::Options,
+    binding: String
+) -> pq::PgConn {
     return pq::PgConn {
         host: "localhost",
         port: port,
@@ -18,6 +24,9 @@ fn conn(port: Int, password: String, sslmode: String, tls: std::io::tls::Options
         channel_binding: binding,
     };
 }
+
+/// The one group the post-quantum case asks for, as a value.
+fn pq_only_group() -> String { return "X25519MLKEM768"; }
 
 fn main() {
     let port = std::str::parse_int(std::env::var("POND_PG_TLS_PORT")) or 0;
@@ -38,15 +47,24 @@ fn main() {
     std::test::assert(st.ok, "verify-full with ca_file and a client certificate: " + st.err.detail);
     std::test::assert(c.tls, "over TLS");
     let ssl = c.query_all("SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()");
-    std::test::assert(ssl.ok && std::str::contains(ssl.csv, "t\tTLSv1.3"), "the server says TLS 1.3: " + ssl.csv + ssl.err.detail);
+    std::test::assert(
+        ssl.ok && std::str::contains(ssl.csv, "t\tTLSv1.3"),
+        "the server says TLS 1.3: " + ssl.csv + ssl.err.detail,
+    );
     c.close();
 
     // the channel bound: SCRAM-SHA-256-PLUS, tls-server-end-point
     let bound = conn(port, password, "verify-full", mine, "require");
     let bst = bound.open();
-    std::test::assert(bst.ok, "channel_binding=require binds the channel: " + bst.err.kind + " " + bst.err.detail);
+    std::test::assert(
+        bst.ok,
+        "channel_binding=require binds the channel: " + bst.err.kind + " " + bst.err.detail,
+    );
     let who = bound.query_all("SELECT current_user");
-    std::test::assert(who.ok && std::str::contains(who.csv, "postgres"), "and is served: " + who.csv);
+    std::test::assert(
+        who.ok && std::str::contains(who.csv, "postgres"),
+        "and is served: " + who.csv,
+    );
     bound.close();
     let preferring = conn(port, password, "require", mine, "prefer");
     std::test::assert(preferring.open().ok, "channel_binding=prefer binds it too");
@@ -54,25 +72,53 @@ fn main() {
     // a wrong password is refused bound as unbound
     let wrong = conn(port, password + "x", "verify-full", mine, "require");
     let wst = wrong.open();
-    std::test::assert(!wst.ok && wst.err.kind == "auth_failed", "a wrong password, bound: " + wst.err.kind);
+    std::test::assert(
+        !wst.ok && wst.err.kind == "auth_failed",
+        "a wrong password, bound: " + wst.err.kind,
+    );
 
     // refused: no client certificate, no CA to verify against, require
     // without TLS
-    let bare = conn(port, password, "verify-full", std::io::tls::Options { min_version: "1.2", ca_file: ca }, "disable");
+    let bare = conn(
+        port,
+        password,
+        "verify-full",
+        std::io::tls::Options { min_version: "1.2", ca_file: ca },
+        "disable",
+    );
     let nst = bare.open();
     std::test::assert(!nst.ok, "no client certificate: refused (" + nst.err.kind + ")");
     let unverified = conn(port, password, "verify-full",
-        std::io::tls::Options { min_version: "1.2", client_cert: mine.client_cert, client_key: mine.client_key }, "disable");
+        std::io::tls::Options {
+            min_version: "1.2",
+            client_cert: mine.client_cert,
+            client_key: mine.client_key,
+        },
+        "disable");
     let ust = unverified.open();
-    std::test::assert(!ust.ok && ust.err.kind == "tls", "a server the system store does not know: tls (" + ust.err.kind + ")");
+    std::test::assert(
+        !ust.ok && ust.err.kind == "tls",
+        "a server the system store does not know: tls (" + ust.err.kind + ")",
+    );
     let plain = conn(port, password, "disable", mine, "require");
     let pst = plain.open();
-    std::test::assert(!pst.ok && pst.err.kind == "config", "require with sslmode=disable: config (" + pst.err.kind + ")");
+    std::test::assert(
+        !pst.ok && pst.err.kind == "config",
+        "require with sslmode=disable: config (" + pst.err.kind + ")",
+    );
 
     // hybrid post-quantum key exchange alone: negotiated where the linked
     // OpenSSL has X25519MLKEM768 (3.5 or later), refused by name where not
+    // (the group handed over as a value: `hale build` refuses a literal
+    // group the linked OpenSSL lacks, at codegen, and this test is to see
+    // it refused at run time, by name)
     let pqc = conn(port, password, "verify-full",
-        std::io::tls::Options { groups: "X25519MLKEM768", ca_file: ca, client_cert: mine.client_cert, client_key: mine.client_key },
+        std::io::tls::Options {
+            groups: pq_only_group(),
+            ca_file: ca,
+            client_cert: mine.client_cert,
+            client_key: mine.client_key,
+        },
         "disable");
     let qst = pqc.open();
     if qst.ok {
