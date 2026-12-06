@@ -163,8 +163,9 @@ fn main() {
     // ========= AuthenticationSASL (code 10) mechanism-list parsing =========
     // The AuthenticationSASL body is ['R'][Int32 len][Int32 10] followed by
     // a sequence of NUL-terminated mechanism-name cstrs, terminated by an
-    // empty string (a lone NUL). pq speaks only plain SCRAM-SHA-256 (no
-    // channel binding, never -PLUS), so before starting the exchange it MUST
+    // empty string (a lone NUL). Unless the channel is bound (-PLUS,
+    // wire.hl scram_binding), pq speaks plain SCRAM-SHA-256, so before
+    // starting that exchange it MUST
     // confirm the server actually advertised SCRAM-SHA-256 — otherwise a
     // server offering only SCRAM-SHA-256-PLUS (or a non-SCRAM mech) would
     // fail opaquely deep in the handshake instead of with a clear "no
@@ -210,7 +211,7 @@ fn main() {
     let sp_total = 9 + len(mp);
     std::test::assert(!wire::sasl_offers_scram_sha256(sp, sp_total),
         "sasl_offers_scram_sha256 is FALSE when only SCRAM-SHA-256-PLUS is offered "
-            + "(pq has no channel binding, so -PLUS is not the same mechanism)");
+            + "(-PLUS is a different mechanism, spoken only when the channel is bound)");
     std::test::assert_eq_str(wire::sasl_mechanisms(sp, sp_total),
         "SCRAM-SHA-256-PLUS",
         "sasl_mechanisms surfaces the offered mechanism for the error detail");
