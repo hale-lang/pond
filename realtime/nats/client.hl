@@ -88,6 +88,9 @@ locus NatsClient {
         // in a field; when it names a source (`vault:`, `env_var:`),
         // `pass`, `token` and a URL's own password are not used.
         credential: std::secret::Credential = std::secret::Credential { };
+        // a PEM of the certificates a `tls://` server is verified against;
+        // "" is the system store; `?ca=<path>` on the url sets it
+        ca_file: String = "";
         name: String = "";
         // false: this connection's own publishes are not delivered back
         // to its own subscriptions (what a bus adapter wants).
@@ -143,6 +146,17 @@ locus NatsClient {
             return false;
         }
         let mut rest = u[(sep + 3)..len(u)];
+        // `?ca=<pem>`: the certificates the server is verified against, as the
+        // hale toolchain writes its nerves URLs (wand: the habitat's own CA)
+        let q = std::str::index_of(rest, "?");
+        if q >= 0 {
+            for pair in std::str::split(rest[(q + 1)..len(rest)], "&") {
+                if std::str::starts_with(pair, "ca=") && len(self.ca_file) == 0 {
+                    self.ca_file = pair[3..len(pair)];
+                }
+            }
+            rest = rest[0..q];
+        }
         let slash = std::str::index_of(rest, "/");
         if slash >= 0 { rest = rest[0..slash]; }
         let at = std::str::index_of(rest, "@");
@@ -229,7 +243,11 @@ locus NatsClient {
         }
         if self.scheme == "tls" || self.tls_required {
             let fd = self.io.sock;
-            let t = std::io::tls::upgrade(fd, self.host, true) or - 1;
+            let t = if len(self.ca_file) > 0 {
+                std::io::tls::upgrade_with(fd, self.host, true, std::io::tls::Options { ca_file: self.ca_file }) or - 1
+            } else {
+                std::io::tls::upgrade(fd, self.host, true) or - 1
+            };
             if t < 0 {
                 self.note("handshake", "TLS with " + self.host + " failed");
                 self.io.close();
