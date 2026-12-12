@@ -91,6 +91,10 @@ locus NatsClient {
         // a PEM of the certificates a `tls://` server is verified against;
         // "" is the system store; `?ca=<path>` on the url sets it
         ca_file: String = "";
+        /// The CA the current connection is verified against: the URL's `?ca=`
+        /// when it names one, else `ca_file`; resolved again on every parse, so a
+        /// client moved to another URL never keeps the last one's.
+        ca_current: String = "";
         name: String = "";
         // false: this connection's own publishes are not delivered back
         // to its own subscriptions (what a bus adapter wants).
@@ -146,13 +150,16 @@ locus NatsClient {
             return false;
         }
         let mut rest = u[(sep + 3)..len(u)];
-        // `?ca=<pem>`: the certificates the server is verified against, as the
-        // hale toolchain writes its nerves URLs (wand: the habitat's own CA)
+        // `?ca=<pem>`: the certificates this server is verified against, as the
+        // hale toolchain writes its nerves URLs. The URL's CA holds for this
+        // connection only; without one the configured `ca_file` (or the system
+        // store, when that is empty) is back in force.
+        self.ca_current = self.ca_file;
         let q = std::str::index_of(rest, "?");
         if q >= 0 {
             for pair in std::str::split(rest[(q + 1)..len(rest)], "&") {
-                if std::str::starts_with(pair, "ca=") && len(self.ca_file) == 0 {
-                    self.ca_file = pair[3..len(pair)];
+                if std::str::starts_with(pair, "ca=") {
+                    self.ca_current = pair[3..len(pair)];
                 }
             }
             rest = rest[0..q];
@@ -243,8 +250,14 @@ locus NatsClient {
         }
         if self.scheme == "tls" || self.tls_required {
             let fd = self.io.sock;
-            let t = if len(self.ca_file) > 0 {
-                std::io::tls::upgrade_with(fd, self.host, true, std::io::tls::Options { ca_file: self.ca_file }) or - 1
+            let t = if len(self.ca_current) > 0 {
+                std::io::tls::upgrade_with(
+                    fd,
+                    self.host,
+                    true,
+                    std::io::tls::Options { ca_file: self.ca_current },
+                ) or
+                    - 1
             } else {
                 std::io::tls::upgrade(fd, self.host, true) or - 1
             };
