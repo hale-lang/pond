@@ -1,5 +1,8 @@
 # pond/pq — Postgres driver
 
+> **Requires hale v0.40.0 or later** for `tls_options`
+> (`std::io::tls::Options`, hale RFC #2298 P2; 2026-12-06).
+
 Suggested import alias: **`pq`**
 
 ```hale
@@ -11,8 +14,8 @@ A Postgres driver speaking the **pgwire v3** wire protocol directly
 over TCP (no libpq). Structurally satisfies `db::DbDriver`, so it
 drops into any consumer written against the interface.
 
-**Auth:** trust and **SCRAM-SHA-256** (RFC 5802 / 7677, no channel
-binding). Pass a non-empty `password` to authenticate with SCRAM; an
+**Auth:** trust and **SCRAM-SHA-256** (RFC 5802 / 7677), with
+SCRAM-SHA-256-PLUS channel binding when asked (`channel_binding`, below). Pass a non-empty `password` to authenticate with SCRAM; an
 empty `password` uses trust. MD5 is not supported. See
 `examples/pgwire-roundtrip/` for a live round-trip against both.
 
@@ -31,9 +34,53 @@ plaintext consumers keep working, TLS-capable servers get encryption
 automatically. `require` is the sorcery-fleet posture against AWS RDS
 (whose CA is not in system trust stores). `verify-full` requires the
 server's CA to be installed in the container's system trust store
-(`SSL_CTX_set_default_verify_paths` only — no pond-side CA pinning); it
-is an operational prerequisite, not needed for `require`. An unknown
-`sslmode` is rejected at `open()`.
+(`SSL_CTX_set_default_verify_paths`), unless `tls_options.ca_file` names
+the CA to verify against instead (libpq's `sslrootcert`). Only
+`verify-full` verifies against `ca_file`. Under `require` (and `prefer`)
+the file is still loaded when set, and must be a readable PEM CA or the
+handshake fails, but nothing is verified against it. libpq's `require`
+with a root certificate verifies the chain (as `verify-ca`); pq has no
+`verify-ca`, so a port of `sslmode=require sslrootcert=...` is either
+`require` (no verification) or `verify-full`, which also checks the
+server's name: a connection by IP address, or to a host whose
+certificate names it otherwise, then fails. An unknown `sslmode` is
+rejected at `open()`.
+
+**TLS options:** `tls_options: std::io::tls::Options` (on `PgConn` and
+`PgPool`) is what the upgrade is made with: `groups` (OpenSSL group
+names; by default `X25519MLKEM768:X25519:P-256`, the hybrid post-quantum
+exchange first where the linked OpenSSL has it, 3.5 or later, and
+dropped where it does not), `min_version` (`"1.2"` here, as before),
+`ca_file` (sslrootcert), `client_cert` / `client_key` (sslcert /
+sslkey, for a server with `clientcert=verify-ca`) and `alpn`. A failed
+handshake's error (`kind: "tls"`) says why, as the runtime does. The
+server picks the group. Postgres 17 and earlier offer one curve,
+`ssl_ecdh_curve` (P-256 by default), which cannot name a hybrid group;
+one set to a curve pq does not offer (P-384, say) refuses pq's default
+list. The hybrid exchange needs Postgres 18 or later with `ssl_groups`
+naming it, on an OpenSSL that has it (`tests/tls_live.sh` sets
+`X25519MLKEM768:X25519:prime256v1`).
+
+**Channel binding:** `channel_binding` (libpq's) binds SCRAM to the TLS
+channel with SCRAM-SHA-256-PLUS (tls-server-end-point, RFC 5929): the
+server certificate's SHA-256 (`std::io::tls::peer_cert_sha256`).
+
+| `channel_binding` | behaviour                                              |
+|-------------------|--------------------------------------------------------|
+| `disable` (default) | plain SCRAM-SHA-256, as before                       |
+| `prefer`          | over TLS, -PLUS when the server offers it; else SCRAM with `y,,` (the client could bind, so a stripped -PLUS is caught) |
+| `require`         | -PLUS or fail closed: no TLS, no -PLUS offered, or no SCRAM at all (trust) is refused; `sslmode=disable` is a config error |
+
+A server certificate signed with SHA-384 or SHA-512 would need that hash
+for its binding, which hale does not expose: its exchange fails under
+`prefer` or `require` (`auth_failed`, "channel binding check failed";
+`FRICTION.log § pond/pq`). That is common: an ECDSA certificate from
+Let's Encrypt (certbot's default since 2.0) is signed with SHA-384 by its
+ECDSA intermediates. So unlike libpq's, pq's `channel_binding=prefer` is
+not a safe default to turn on everywhere: use it, or `require`, against
+a server whose certificate you know is signed with SHA-256. `tests/tls_live.sh`
+runs `tests/tls_live_test.hl` against a Postgres of its own with a
+throwaway CA and client certificates required.
 
 > **`prefer` diverges from libpq on a broken handshake (deliberate).**
 > libpq's `prefer` falls back to plaintext on *any* TLS failure —

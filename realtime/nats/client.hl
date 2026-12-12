@@ -88,13 +88,6 @@ locus NatsClient {
         // in a field; when it names a source (`vault:`, `env_var:`),
         // `pass`, `token` and a URL's own password are not used.
         credential: std::secret::Credential = std::secret::Credential { };
-        // a PEM of the certificates a `tls://` server is verified against;
-        // "" is the system store; `?ca=<path>` on the url sets it
-        ca_file: String = "";
-        /// The CA the current connection is verified against: the URL's `?ca=`
-        /// when it names one, else `ca_file`; resolved again on every parse, so a
-        /// client moved to another URL never keeps the last one's.
-        ca_current: String = "";
         name: String = "";
         // false: this connection's own publishes are not delivered back
         // to its own subscriptions (what a bus adapter wants).
@@ -104,6 +97,20 @@ locus NatsClient {
         // where a `request` waits for its reply: a fresh subject under
         // this prefix each time (`new_inbox_under`)
         inbox_prefix: String = "_INBOX";
+        // the TLS a `tls://` URL, or a server whose INFO says
+        // `tls_required`, is upgraded with (std::io::tls::Options): its
+        // key-exchange groups (hybrid post-quantum first where the linked
+        // OpenSSL has them), minimum version, the CA to verify the server
+        // against instead of the system's, a client certificate and key,
+        // ALPN. TLS 1.2 at least, as before.
+        tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
+        // the CA the current connection is verified against when its URL
+        // names one (`?ca=<pem>`, as the hale toolchain writes a habitat's
+        // nerves URL): it stands in for `tls_options.ca_file` on that
+        // connection alone, and is read again on every parse, so a client
+        // moved to another URL never keeps the last one's; "" when the URL
+        // names none, and `tls_options` holds as configured
+        ca_current: String = "";
         recv_chunk: Int = 65536;
 
         io: NatsTransport = NatsTransport { };
@@ -140,6 +147,14 @@ locus NatsClient {
     }
 
     // scheme://[user:pass@]host[:port]
+    /// The TLS options this connection dials with: `tls_options`, with the
+    /// URL's CA in place of `ca_file` when the URL named one.
+    fn tls_for_dial() -> std::io::tls::Options {
+        let mut o = self.tls_options;
+        if len(self.ca_current) > 0 { o.ca_file = self.ca_current; }
+        return o;
+    }
+
     fn parse_url() -> Bool {
         let u = self.url;
         let sep = std::str::index_of(u, "://");
@@ -150,19 +165,19 @@ locus NatsClient {
             return false;
         }
         let mut rest = u[(sep + 3)..len(u)];
-        // `?ca=<pem>`: the certificates this server is verified against, as the
-        // hale toolchain writes its nerves URLs. The URL's CA holds for this
-        // connection only; without one the configured `ca_file` (or the system
-        // store, when that is empty) is back in force.
-        self.ca_current = self.ca_file;
+        // `?ca=<pem>` names the CA for this connection. The value runs to
+        // the end of the URL, verbatim: a habitat directory may hold `&` or
+        // `=`, and the toolchain writes the path unencoded. An empty value
+        // names none, and the configured `tls_options` hold.
+        self.ca_current = "";
         let q = std::str::index_of(rest, "?");
         if q >= 0 {
-            for pair in std::str::split(rest[(q + 1)..len(rest)], "&") {
-                if std::str::starts_with(pair, "ca=") {
-                    self.ca_current = pair[3..len(pair)];
-                }
-            }
+            let query = rest[(q + 1)..len(rest)];
             rest = rest[0..q];
+            let ca = std::str::index_of(query, "ca=");
+            if ca == 0 || (ca > 0 && query[(ca - 1)..ca] == "&") {
+                self.ca_current = query[(ca + 3)..len(query)];
+            }
         }
         let slash = std::str::index_of(rest, "/");
         if slash >= 0 { rest = rest[0..slash]; }
@@ -250,19 +265,19 @@ locus NatsClient {
         }
         if self.scheme == "tls" || self.tls_required {
             let fd = self.io.sock;
-            let t = if len(self.ca_current) > 0 {
-                std::io::tls::upgrade_with(
-                    fd,
-                    self.host,
-                    true,
-                    std::io::tls::Options { ca_file: self.ca_current },
-                ) or
-                    - 1
-            } else {
-                std::io::tls::upgrade(fd, self.host, true) or - 1
+            // why, as the runtime says it: a certificate it could not
+            // verify, a TLS group the linked OpenSSL lacks
+            let mut why = "";
+            let t = std::io::tls::upgrade_with(fd, self.host, true, self.tls_for_dial()) or {
+                why = err.detail;
+                    -1
             };
             if t < 0 {
-                self.note("handshake", "TLS with " + self.host + " failed");
+                self.note(
+                    "handshake",
+                    "TLS with " + self.host + " failed"
+                        + (if len(why) > 0 { ": " + why } else { "" }),
+                );
                 self.io.close();
                 return false;
             }

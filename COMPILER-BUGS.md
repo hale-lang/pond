@@ -57,6 +57,7 @@ work.
 | 11 | Qualified imported scalar casts do not recognize rounding policies | medium | checker (2027ab41) |
 | 12 | Unary minus loses an exact quantity literal's divisibility proof | medium | checker (2027ab41) |
 | 13 | Duration and a nanosecond refinement have inconsistent backend classes | medium | codegen (2027ab41) |
+| 14 | `hale check` and `hale verify` miss a rule-9 warning `hale build` reports (an imported seed's topic with no subscriber) | low | checker vs build (0.38.0) |
 
 ---
 

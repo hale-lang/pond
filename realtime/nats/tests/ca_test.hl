@@ -1,14 +1,22 @@
 // The CA a connection is verified against follows the URL: `?ca=<pem>`
-// names one for that URL alone, and a URL without one falls back to the
-// configured `ca_file`, or to the system store when that is empty. So a
-// client moved from one URL to another never keeps the last one's CA.
+// names one for that URL alone, its value running to the end of the URL
+// (so a path may hold `&` or `=`, as a habitat directory may), and a URL
+// without one, or with an empty one, dials with `tls_options` as
+// configured. So a client moved from one URL to another never keeps the
+// last one's CA.
 import ".." as nats;
 
 fn main() {
     let c = nats::NatsClient { url: "tls://one:4422?ca=/tmp/one.pem" };
     std::test::assert(c.parse_url(), "the first url parses");
     std::test::assert_eq_str(c.ca_current, "/tmp/one.pem", "the first url's ca is taken");
-    std::test::assert_eq_str(c.host, "one", "the host is read past the query");
+    std::test::assert_eq_str(c.host, "one", "the host is read before the query");
+    std::test::assert_eq_int(c.port, 4422, "and so is the port");
+    std::test::assert_eq_str(
+        c.tls_for_dial().ca_file,
+        "/tmp/one.pem",
+        "the dial verifies against it",
+    );
     c.url = "tls://two:5522?ca=/tmp/two.pem";
     std::test::assert(c.parse_url(), "the second url parses");
     std::test::assert_eq_str(
@@ -19,26 +27,50 @@ fn main() {
     std::test::assert_eq_int(c.port, 5522, "the port follows too");
     c.url = "tls://three:6622";
     std::test::assert(c.parse_url(), "a url without a query parses");
+    std::test::assert_eq_str(c.ca_current, "", "a url that names no ca leaves none behind");
+    std::test::assert_eq_str(
+        c.tls_for_dial().ca_file,
+        "",
+        "with nothing configured, the system store",
+    );
+    c.url = "tls://four:7722?ca=/srv/R&D/tls=ca/ca.pem";
+    std::test::assert(c.parse_url(), "a ca path holding & and = parses");
     std::test::assert_eq_str(
         c.ca_current,
-        "",
-        "with no override configured, the system store is back",
+        "/srv/R&D/tls=ca/ca.pem",
+        "the path is taken whole, to the end of the url",
     );
-    std::test::assert_eq_str(c.ca_file, "", "the configured override was never touched");
+    std::test::assert_eq_str(c.host, "four", "and the host is still the host");
 
-    let d = nats::NatsClient { url: "tls://x:1?ca=/tmp/x.pem", ca_file: "/tmp/mine.pem" };
-    std::test::assert(d.parse_url(), "a url with a configured override parses");
+    let d = nats::NatsClient {
+        url: "tls://x:1?ca=/tmp/x.pem",
+        tls_options: std::io::tls::Options { min_version: "1.2", ca_file: "/tmp/mine.pem" },
+    };
+    std::test::assert(d.parse_url(), "a url with a configured ca parses");
     std::test::assert_eq_str(
-        d.ca_current,
+        d.tls_for_dial().ca_file,
         "/tmp/x.pem",
         "the url's ca wins for its own connection",
+    );
+    std::test::assert_eq_str(d.tls_for_dial().min_version, "1.2", "the other options ride along");
+    std::test::assert_eq_str(
+        d.tls_options.ca_file,
+        "/tmp/mine.pem",
+        "the configured ca is untouched",
     );
     d.url = "tls://y:2";
     std::test::assert(d.parse_url(), "the next url parses");
     std::test::assert_eq_str(
-        d.ca_current,
+        d.tls_for_dial().ca_file,
         "/tmp/mine.pem",
-        "without a query the configured override holds",
+        "without a query the configured ca holds",
     );
-    std::test::assert_eq_str(d.ca_file, "/tmp/mine.pem", "and it is still what was configured");
+    d.url = "tls://z:3?ca=";
+    std::test::assert(d.parse_url(), "an empty ca parses");
+    std::test::assert_eq_str(d.ca_current, "", "an empty ca names none");
+    std::test::assert_eq_str(
+        d.tls_for_dial().ca_file,
+        "/tmp/mine.pem",
+        "and the configured ca still holds",
+    );
 }

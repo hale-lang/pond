@@ -14,6 +14,104 @@ choose their own aliases per F.25.
 
 ---
 
+## 2026-12-06 status note — TLS options through every dial, SCRAM channel binding (hale 0.40.0)
+
+- **Additions, no older surface changed; one default moved (the TLS
+  groups, hale's):** every lib that dials TLS itself takes a
+  `tls_options: std::io::tls::Options` (hale RFC #2298 P2: key-exchange
+  `groups`, `min_version`, `ca_file`, `client_cert`, `client_key`,
+  `alpn`) and dials with `std::io::tls::connect_with` /
+  `upgrade_with`: `realtime/nats` (`NatsClient`, `NatsConn`,
+  `NatsPublisher`: a `tls://` URL and a `tls_required` server alike),
+  `pq` (`PgConn`, `PgPool`), `http/client` (`Client`; the free fns use
+  `default_tls()`), `websocket` (`WsClient`), `agent/llm`
+  (`AnthropicClient`, `OpenAiClient`, and `anthropic_complete_with` /
+  `openai_complete_with` beside the free fns). `tracing` (`export_otlp`)
+  and `logfmt` (`OtlpSink`) dial https through `std::http::post`, which
+  takes no options: they keep its defaults. `http/client`'s addition is a
+  deliberate deviation from `std::http`'s surface (`FRICTION.log §
+  pond/http/client`).
+- **Defaults:** `min_version` is `"1.2"` in every lib, as the old dials
+  were; the groups are hale's default, `X25519MLKEM768:X25519:P-256`,
+  hybrid post-quantum key exchange first where the linked OpenSSL has it
+  (3.5 or later) and dropped where it does not.
+- **pq:** `channel_binding` (`disable` default | `prefer` | `require`):
+  SCRAM-SHA-256-PLUS with tls-server-end-point (RFC 5929), the server
+  certificate's SHA-256 (`std::io::tls::peer_cert_sha256`); a SHA-384- or
+  SHA-512-signed certificate cannot be bound (`FRICTION.log § pond/pq`).
+  A failed upgrade's `tls` error, and NATS's `handshake` error, now carry
+  the runtime's reason.
+- **Requires** hale v0.40.0 or later (`std::io::tls::Options`, hale
+  `67df16b5`; `README.md`). Verified against hale v0.40.0, Postgres 18
+  and nats-server 2.12, both over TLS with client certificates required
+  and offering X25519MLKEM768 first (`pq/tests/tls_live.sh`,
+  `realtime/nats/tests/tls_live.sh`): the hybrid group negotiated where
+  the linked OpenSSL is 3.5 or later, refused by name where it is not.
+- **`realtime/nats`:** the 2026-11-26 note's known warning is gone. `types.hl`
+  claims `count subscribers(topic NatsInbound) >= 0` (a library claim, hale
+  v0.40.0 #2262), so no program holding a `NatsConn` warns, and `verify`,
+  which reports it on v0.40.0, stays clean.
+- hale's vendored copy (`dna/core/pond/`) re-vendors after this lands.
+
+## 2026-11-26 status note — `realtime/nats`: a stream's creation time (hale 0.38.0)
+
+- **Addition, no older surface changed:** `StreamInfo.created_ns`, from
+  STREAM.INFO's `created` (RFC 3339, nanoseconds kept), upstreamed from
+  hale-lang/voice's vendored copy, where it tells a stream created again
+  under the same name from the one before it.
+- **Known warning, no surface change:** `hale build` of any program
+  holding a `NatsConn` warns that `NatsInbound` has no subscriber
+  (`FRICTION.log § pond/realtime/nats`; `COMPILER-BUGS.md` § 14 for
+  `hale check` not showing it, an entry removed 2026-12-06 when hale
+  v0.40.0 fixed it).
+
+## 2026-11-26 status note — `realtime/nats`: JetStream publishes with headers, stream and consumer state (hale 0.38.0)
+
+- **Additions, no older surface changed or default moved**:
+  - `js_publish_headers(c, subject, headers, data)` and
+    `with_header(block, name, value)`: any header on an acknowledged
+    publish (`Nats-TTL`, `Nats-Msg-Id`, ...). `js_publish_id` is now
+    `js_publish_headers` with `msg_id_headers`.
+  - `NatsError.code` (default 0): the JetStream API's `err_code` on a
+    refusal. New kind `header`.
+  - `type StreamInfo` / `js_stream_info`, `type ConsumerInfo` /
+    `js_consumer_info`, `type StoredMsg` / `js_stream_msg_get` /
+    `js_stream_msg_next`, and `js_stream_msg_delete`.
+- Verified against hale `0.38.0` and nats-server 2.11.
+
+
+## 2026-11-26 status note — `realtime/nats`: JetStream pulls without blocking, nak/term, delivery metadata (hale 0.38.0)
+
+- **Additions, no older surface changed**, for a program that pulls from
+  several consumers on one connection (hale-lang/voice's node):
+  - `locus JsPuller` (`open`, `fetch`, `wants_pull`, `owns`, `take`,
+    `close`) and `type JsPulled`: a pull published with its reply on an
+    inbox the puller owns, returning at once; what arrives goes through
+    the owner's `read_msg` loop. 404, 408, 409 and 503 end the pull and
+    are told apart; 100 heartbeats do not.
+  - `js_nak(c, msg, delay_ms)`, `js_term(c, msg)`.
+  - `type JsMeta` and `js_meta(reply)`: the `$JS.ACK` subject parsed,
+    both its forms.
+  - `header_value(headers, name)`.
+- Verified against hale `0.38.0` and nats-server 2.11.
+
+## 2026-11-26 status note — `realtime/nats`: JetStream stream settings, consumer limits (hale 0.38.0)
+
+- **Additions, no older surface changed or default moved**, for a
+  work-queue stream owned by one program (hale-lang/voice's queue
+  routing):
+  - `type StreamSpec` (retention, storage, `max_age_ms`, `max_msgs`,
+    `max_bytes`, `max_msgs_per_subject`, `discard`,
+    `discard_new_per_subject`, `duplicate_window_ms`, `allow_msg_ttl`),
+    `js_stream_create_with(c, spec)` and `js_stream_update(c, spec)`.
+    `js_stream_create(c, name, subjects)` is now
+    `js_stream_create_with` over a spec holding only those two, and sends
+    the same request as before.
+  - `ConsumerSpec.max_deliver` (0: the server's default, unlimited) and
+    `js_consumer_delete(c, stream, consumer)`.
+- Verified against hale `0.38.0` and nats-server 2.11 (per-message TTLs
+  need 2.11).
+
 ## 2026-10-31 status note — `realtime/nats`: untyped inbound, a publish-only adapter, inbox prefixes (hale 0.31.0)
 
 - **Additions, no older surface changed or default moved** (pond#33),
@@ -722,10 +820,12 @@ fn parse_url(s: String) -> Url fallible(HttpError);
 fn get(url: String) -> Response fallible(HttpError);
 fn post(url: String, body: Bytes, content_type: String) -> Response fallible(HttpError);
 fn request(req: Request) -> Response fallible(HttpError);
+fn default_tls() -> std::io::tls::Options;   // what the free fns dial https with (2026-12-06)
 
 locus Client {                          // pooled-connection client
     params { user_agent: String = "pond/http 0.1"; timeout_ms: Int = 30000;
-             max_retries: Int = 3; }
+             max_retries: Int = 3;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn get(url: String) -> Response fallible(HttpError);
     fn post(url: String, body: Bytes, content_type: String) -> Response fallible(HttpError);
     fn request(req: Request) -> Response fallible(HttpError);
@@ -1004,7 +1104,8 @@ Postgres driver speaking the pgwire v3 protocol over TCP (added
 `db::DbDriver`. Vendors `pond/db`.
 
 Auth: **trust** (empty `password`) and **SCRAM-SHA-256** (non-empty
-`password`; RFC 5802 / 7677, no channel binding). Negotiated at
+`password`; RFC 5802 / 7677), with SCRAM-SHA-256-PLUS channel binding
+when `channel_binding` asks (2026-12-06). Negotiated at
 `open()` from the server's Authentication reply. MD5 is unsupported.
 `password` is consumed only during the handshake.
 
@@ -1075,6 +1176,8 @@ locus PgConn {                                     // single connection
              password = "";                        // "" = trust; else SCRAM-SHA-256
              database = "postgres";
              sslmode = "prefer";                   // disable|prefer|require|verify-full
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };   // (2026-12-06)
+             channel_binding = "disable";          // disable|prefer|require (2026-12-06)
              sock = -1; connected = false; tls = false;  // tls: derived, not a caller knob
              txn_state = "idle"; recv_chunk = 8192; /* + rx_buf BytesBuilder */ }
     // satisfies db::DbDriver: backend/open/close/exec/query_one/query_all/
@@ -1083,7 +1186,8 @@ locus PgConn {                                     // single connection
 
 locus PgPool {                                     // fixed-size connection pool
     params { host; port; user; password = ""; database;
-             sslmode = "prefer"; size: Int = 4; pool_tls = false; }
+             sslmode = "prefer"; size: Int = 4; pool_tls = false;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; channel_binding = "disable"; }   // (2026-12-06)
     // satisfies db::DbDriver; round-robin acquire over `size` PgConns.
     // `password` + `sslmode` are threaded into each pooled PgConn's
     // open(); `pool_tls` is derived once (homogeneous pool) and selects
@@ -1403,7 +1507,8 @@ interface WsLogger { fn log(e: WsLogEvent); }                  // NoopWsLogger /
 
 locus WsClient {
     params { url: String; extra_headers = ""; auto_reconnect = true;
-             max_retries: Int = -1; reconnect_initial = 1s; reconnect_max = 30s; }
+             max_retries: Int = -1; reconnect_initial = 1s; reconnect_max = 30s;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // wss (2026-12-06)
     fn open() -> Bool;                         // connect + handshake; last_error on fail
     fn read_msg() -> Bool;                     // pump one message into self (Bool: got one)
     fn send_text(s: String) -> () fallible(WsError);
@@ -1438,13 +1543,28 @@ writes are `fallible(NatsError)`. The adapter delivers at least once
 and audits acknowledgement with an inline closure.
 
 ```hale
-type NatsError  { kind: String; detail: String; }   // url|connect|handshake|closed|io|timeout|server|protocol|jetstream|no_messages|no_responders
+type NatsError  { kind: String; detail: String;     // url|connect|handshake|closed|io|timeout|server|protocol|jetstream|no_messages|no_responders|header
+                  code: Int = 0; }                    // jetstream: the API's err_code (2026-11-26)
 type NatsMsg    { subject: String; sid: Int; reply: String; headers: String; data: Bytes; }
 type NatsFrame  { op: String; subject; sid; reply; headers; data; text; }   // op: INFO|MSG|HMSG|PING|PONG|OK|ERR
+type StreamInfo { name: String; created_ns: Int; messages: Int; bytes: Int; first_seq: Int; last_seq: Int;   // (2026-11-26)
+                  first_ns: Int; last_ns: Int; subjects: Int; deleted: Int; consumers: Int; }
+type ConsumerInfo { name: String; stream: String; num_pending: Int; num_ack_pending: Int;  // (2026-11-26)
+                    num_waiting: Int; num_redelivered: Int; delivered_consumer_seq: Int;
+                    delivered_stream_seq: Int; ack_floor_consumer_seq: Int;
+                    ack_floor_stream_seq: Int; last_active_ns: Int; }
+type StoredMsg  { subject: String; seq: Int; headers: String; data: Bytes; time_ns: Int; }   // (2026-11-26)
+fn with_header(block: String, name: String, value: String) -> String fallible(NatsError);   // kind header (2026-11-26)
 type PubAck     { stream: String; seq: Int; duplicate: Bool; }
 type ConsumerSpec { durable: String; filter = ""; deliver = "all";   // all|new|last|by_start_sequence|by_start_time
                     start_seq: Int = 0; start_time: String = ""; ack_wait_ms: Int = 0;
-                    max_ack_pending: Int = 0; }                      // 0: the server's default (2026-10-31)
+                    max_ack_pending: Int = 0;                        // 0: the server's default (2026-10-31)
+                    max_deliver: Int = 0; }                          // 0: the server's default, unlimited (2026-11-26)
+type StreamSpec { name: String; subjects: String;                    // comma-separated (2026-11-26)
+                  retention = "limits"; storage = "file";            // limits|workqueue|interest; file|memory
+                  max_age_ms = 0; max_msgs = 0; max_bytes = 0; max_msgs_per_subject = 0;   // 0: no limit
+                  discard = "old"; discard_new_per_subject = false;  // old|new
+                  duplicate_window_ms = 0; allow_msg_ttl = false; }  // 0: the server's 2 min; Nats-TTL (nats-server 2.11)
 type Delivery   = enum { AtLeastOnce, Latest };      // per binding (2026-10-31)
 type Outbound   { subject: String; data: Bytes; latest: Bool = false;
                   ack: Bool = false; }                // an untyped message's acknowledgement (2026-10-31)
@@ -1454,12 +1574,19 @@ topic NatsInbound { payload: Inbound; subject: "pond.nats.inbound"; }      // co
 fn nats_ack(reply: String) -> Outbound;               // NatsOutbound <- nats_ack(m.reply)
 fn new_inbox() -> String;                             // _INBOX.<22 hex>
 fn new_inbox_under(prefix: String) -> String;         // <prefix>.<22 hex> (2026-10-31)
+type JsPulled   { kind: String; msg: NatsMsg; status: String; pending: Int = -1; }   // pending: batch left unfilled (408/409) (2026-11-26)
+                // kind: msg|no_messages(404)|expired(408)|conflict(409)|gone(503)|heartbeat(100)|stale|status
+type JsMeta     { stream: String; consumer: String; domain: String; delivered: Int;     // (2026-11-26)
+                  stream_seq: Int; consumer_seq: Int; timestamp_ns: Int; pending: Int; }
+fn js_meta(reply: String) -> JsMeta fallible(NatsError);   // a $JS.ACK subject, either form (2026-11-26)
+fn header_value(headers: String, name: String) -> String; // any case, "" absent (2026-11-26)
 
 locus NatsClient {
     params { url = "nats://127.0.0.1:4222"; user = ""; pass = ""; token = ""; name = "";
              credential: std::secret::Credential;        // sealed: user's password, or the token (2026-10-31)
              echo = true; timeout = 5s;                  // nats:// or tls:// (INFO, then TLS upgrade)
-             inbox_prefix = "_INBOX"; }                  // where a request's reply waits (2026-10-31)
+             inbox_prefix = "_INBOX";                    // where a request's reply waits (2026-10-31)
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // tls:// and tls_required (2026-12-06)
     fn open() -> Bool;                                     // dial (within timeout), INFO, CONNECT, PING/PONG; last_error on fail
     fn open_as(credential: std::secret::Credential) -> Bool;   // open, presenting this credential
     fn pub_msg(subject: String, reply: String, data: Bytes) -> () fallible(NatsError);
@@ -1475,11 +1602,32 @@ locus NatsClient {
 
 fn js_stream_create(c: NatsClient, name: String, subjects: String) -> () fallible(NatsError);
 fn js_stream_delete(c: NatsClient, name: String) -> () fallible(NatsError);
+fn js_stream_create_with(c: NatsClient, spec: StreamSpec) -> () fallible(NatsError);   // again unchanged: ok (2026-11-26)
+fn js_stream_update(c: NatsClient, spec: StreamSpec) -> () fallible(NatsError);        // all of spec's settings (2026-11-26)
 fn js_consumer_create(c: NatsClient, stream: String, spec: ConsumerSpec) -> () fallible(NatsError);
+fn js_consumer_delete(c: NatsClient, stream: String, consumer: String) -> () fallible(NatsError);   // (2026-11-26)
 fn js_publish(c: NatsClient, subject: String, data: Bytes) -> PubAck fallible(NatsError);
 fn js_publish_id(c: NatsClient, subject: String, id: String, data: Bytes) -> PubAck fallible(NatsError);   // Nats-Msg-Id dedup (2026-09-24)
+fn js_publish_headers(c: NatsClient, subject: String, headers: String, data: Bytes) -> PubAck fallible(NatsError);   // (2026-11-26)
+fn js_stream_info(c: NatsClient, name: String) -> StreamInfo fallible(NatsError);                       // (2026-11-26)
+fn js_consumer_info(c: NatsClient, stream: String, consumer: String) -> ConsumerInfo fallible(NatsError);   // (2026-11-26)
+fn js_stream_msg_get(c: NatsClient, stream: String, seq: Int) -> StoredMsg fallible(NatsError);         // no_messages if absent (2026-11-26)
+fn js_stream_msg_next(c: NatsClient, stream: String, subject: String, seq: Int) -> StoredMsg fallible(NatsError);   // next_by_subj (2026-11-26)
+fn js_stream_msg_delete(c: NatsClient, stream: String, seq: Int) -> () fallible(NatsError);             // 10043 gone, 10057 past the end (2026-11-26)
 fn js_next(c: NatsClient, stream: String, consumer: String, wait_ms: Int) -> NatsMsg fallible(NatsError);
 fn js_ack(c: NatsClient, m: NatsMsg) -> () fallible(NatsError);
+fn js_nak(c: NatsClient, m: NatsMsg, delay_ms: Int) -> () fallible(NatsError);   // again after delay_ms, 0 at once (2026-11-26)
+fn js_term(c: NatsClient, m: NatsMsg) -> () fallible(NatsError);                 // never again (2026-11-26)
+
+locus JsPuller {                                          // one consumer pulled without holding the connection (2026-11-26)
+    params { stream: String; consumer: String; }          // read: inbox, sid, pulling, left, received, refused
+    fn open(c: NatsClient) -> () fallible(NatsError);     // SUB <c.inbox_prefix>.<hex>.*; fetch does it if not done
+    fn fetch(c: NatsClient, batch: Int, expires_ms: Int, no_wait: Bool) -> () fallible(NatsError);   // publishes the pull, returns
+    fn wants_pull() -> Bool;                              // no pull open, or one 2 s past its expiry
+    fn owns(m: NatsMsg) -> Bool;                          // arrived on this puller's inbox
+    fn take(m: NatsMsg) -> JsPulled;                      // what it is; the pull's bookkeeping updated
+    fn close(c: NatsClient);
+}
 
 locus NatsAdapter {                                       // std::bus adapter: publishes NatsOutbound
     params { delivery: Delivery = Delivery::AtLeastOnce; }   // Latest: newest per subject, never audited
@@ -1488,12 +1636,14 @@ locus NatsAdapter {                                       // std::bus adapter: p
 
 locus NatsPublisher {                                     // publish-only adapter: dial, PubAck, hang up per send (2026-10-31)
     params { url = ""; subject_prefix = ""; name = "hale-bus-publisher";   // url "": publishes nothing
-             user = ""; pass = ""; token = ""; credential: std::secret::Credential; timeout = 2s; }
+             user = ""; pass = ""; token = ""; credential: std::secret::Credential; timeout = 2s;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn send(subject: String, bytes: Bytes);               // failures: a warn on std::log (logger `nats`), dropped
 }
 
 locus NatsConn {                                          // the program places it `pinned`
     params { url; user; pass; token; credential; name; timeout = 5s;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };   // (2026-12-06)
              subjects = "";  queue = "";                  // core inbound, comma-separated
              subject_prefix = "";                         // on every wire subject, off every inbound one
              untyped = "";                                // wire subjects under it go to NatsInbound (2026-10-31)
@@ -1534,7 +1684,8 @@ type LlmError    { kind: String; status: Int; detail: String; }
 
 locus AnthropicClient {
     params { api_key: String; base_url: String = "https://api.anthropic.com";
-             default_model: String = "claude-opus-4-7"; }
+             default_model: String = "claude-opus-4-7";
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn complete(req: LlmRequest) -> LlmResponse fallible(LlmError);
     fn stream(req: LlmRequest) -> ();    // emits Chunk topic
     bus { publish LlmChunk; publish LlmDone; }
@@ -1542,7 +1693,8 @@ locus AnthropicClient {
 
 locus OpenAiClient {
     params { api_key: String; base_url: String = "https://api.openai.com";
-             default_model: String = "gpt-4o"; }
+             default_model: String = "gpt-4o";
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn complete(req: LlmRequest) -> LlmResponse fallible(LlmError);
     fn stream(req: LlmRequest) -> ();
     bus { publish LlmChunk; publish LlmDone; }

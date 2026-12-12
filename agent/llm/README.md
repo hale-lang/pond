@@ -1,5 +1,8 @@
 # pond/agent/llm — Anthropic + OpenAI HTTP clients with SSE streaming
 
+> **Requires hale v0.40.0 or later** for `tls_options`
+> (`std::io::tls::Options`, hale RFC #2298 P2; 2026-12-06).
+
 Suggested import alias: **`llm`**
 
 ```hale
@@ -23,7 +26,7 @@ naming trick (FRICTION.log § codegen-file-order, CLOSED).
 
 `base_url` accepts both `http://` and `https://` schemes; the
 URL parser routes the right scheme into the right substrate
-(`std::io::tls::connect` for `https`, `std::io::tcp::connect`
+(`std::io::tls::connect_with` for `https`, `std::io::tcp::connect`
 for `http`). No config flag — just point at the real endpoint:
 
 ```hale
@@ -34,7 +37,13 @@ let client = llm::AnthropicClient {
 ```
 
 The TLS handshake uses SNI + system trust store (TLS 1.2+,
-`SSL_VERIFY_PEER`). Build-time link drags in `-lssl -lcrypto`
+`SSL_VERIFY_PEER`). `tls_options: std::io::tls::Options` on
+`AnthropicClient` and `OpenAiClient` (and the `anthropic_complete_with`
+/ `openai_complete_with` free fns) sets it: `groups` (OpenSSL group names; by default `X25519MLKEM768:X25519:P-256`,
+the hybrid post-quantum exchange first where the linked OpenSSL has it,
+3.5 or later, and dropped where it does not), `min_version` (`"1.2"`
+here, as before), `ca_file` (a PEM CA to verify the server against
+instead of the system store), `client_cert` / `client_key` and `alpn`. Build-time link drags in `-lssl -lcrypto`
 automatically — no extra steps. Local HTTP-only endpoints
 (LM Studio, llama.cpp, Ollama) still work as before; point
 `base_url` at `http://localhost:1234` to dial plaintext.
@@ -89,12 +98,19 @@ type LlmDoneMsg  { payload: LlmResponse; }
 topic LlmChunk { payload: LlmChunkMsg; subject: "agent.llm.chunk"; }
 topic LlmDone  { payload: LlmDoneMsg;  subject: "agent.llm.done";  }
 
-// Free-fn kernels — same shapes; the methods wrap these. Also a
-// public value-channel entry point.
+// Free-fn kernels — same shapes; the methods wrap the `_with` ones,
+// passing their `tls_options`. Also a public value-channel entry point.
+fn anthropic_complete_with(api_key, base_url, req, max_body, tls: std::io::tls::Options)
+    -> LlmResponse fallible(LlmError);
+fn openai_complete_with(api_key, base_url, req, max_body, tls: std::io::tls::Options)
+    -> LlmResponse fallible(LlmError);
+// the same, dialled with llm_default_tls()
 fn anthropic_complete(api_key, base_url, req, max_body)
     -> LlmResponse fallible(LlmError);
 fn openai_complete(api_key, base_url, req, max_body)
     -> LlmResponse fallible(LlmError);
+// a client's tls_options when none is given: hale's groups, TLS 1.2 at least
+fn llm_default_tls() -> std::io::tls::Options;
 ```
 
 ### Wire subjects — compatibility contract
