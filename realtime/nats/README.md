@@ -262,6 +262,11 @@ c.close();
   the certificate (against the system trust store, or `tls_options`'
   `ca_file`; name the host by its DNS name, not an IP); a `nats://`
   server whose INFO says `tls_required` is upgraded the same way.
+  A `tls://` URL may name the CA itself, `tls://host:4222?ca=/path/ca.pem`,
+  as the hale toolchain writes a habitat's nerves URL: the value runs to
+  the end of the URL, verbatim (a habitat directory may hold `&` or `=`),
+  and stands in for `tls_options`' `ca_file` on that connection alone. An
+  empty value names none, and the configured options hold.
 - **TLS.** `tls_options: std::io::tls::Options` on `NatsClient`,
   `NatsConn` and `NatsPublisher` is what either upgrade is made with:
   `groups` (OpenSSL group names; by default `X25519MLKEM768:X25519:P-256`,
