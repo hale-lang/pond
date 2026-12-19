@@ -14,6 +14,20 @@ choose their own aliases per F.25.
 
 ---
 
+## 2026-12-19 status note — `pq`: the password by its vault entry's name
+
+- **Addition, no older surface changed:** `PgConn` and `PgPool` take
+  `vault`, the name of a `std::secret` vault entry holding the password,
+  presented instead of `password` when set (a downstream handoff: a
+  program that must not hold its database password). It is revealed into
+  the SCRAM exchange's `@secret` parameter in the one statement that uses
+  it, as hale's vendored copy (`dna/core/pond/pq`) has done since GH #989.
+- **Effects:** `PgConn.open()` now reaches `std::secret` (`secret_use`),
+  whether or not `vault` is set, so a program that forbids or bounds that
+  class over its database path has to allow it there.
+- Verified against Postgres 18 over TLS (`pq/tests/tls_live.sh`), bound
+  and unbound, a pool, and an entry the vault lacks.
+
 ## 2026-12-06 status note — TLS options through every dial, SCRAM channel binding (hale 0.40.0)
 
 - **Additions, no older surface changed; one default moved (the TLS
@@ -1107,7 +1121,13 @@ Auth: **trust** (empty `password`) and **SCRAM-SHA-256** (non-empty
 `password`; RFC 5802 / 7677), with SCRAM-SHA-256-PLUS channel binding
 when `channel_binding` asks (2026-12-06). Negotiated at
 `open()` from the server's Authentication reply. MD5 is unsupported.
-`password` is consumed only during the handshake.
+`password` is consumed only during the handshake. `vault` (`PgConn` and
+`PgPool`, default `""`; 2026-12-19) names a `std::secret` vault entry
+presented instead of `password`, revealed only into the SCRAM exchange; it
+wins when both are set, and a missing entry is `auth_failed` when the
+server asks for a password. A trust server asks for none, so neither
+`vault` nor `password` is consulted there; to refuse such a server, set
+`channel_binding: "require"`.
 
 **TLS** (2026-07-14, daydream-dvl): a `sslmode` param drives a
 STARTTLS-style pgwire SSLRequest at the top of `open()`, before

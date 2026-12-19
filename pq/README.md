@@ -16,7 +16,13 @@ drops into any consumer written against the interface.
 
 **Auth:** trust and **SCRAM-SHA-256** (RFC 5802 / 7677), with
 SCRAM-SHA-256-PLUS channel binding when asked (`channel_binding`, below). Pass a non-empty `password` to authenticate with SCRAM; an
-empty `password` uses trust. MD5 is not supported. See
+empty `password` uses trust. Set `vault` to the name of a `std::secret`
+vault entry (`HALE_VAULT_DIR` or `HALE_VAULT_ADDR`) instead, and the
+program never holds the password: the entry is read at each handshake and
+revealed only into the SCRAM exchange. `vault` wins when both are set, and
+when the server asks for a password an entry that is missing is
+`auth_failed`. A server that asks for none (trust) accepts the connection
+without the entry being read, as it does whatever `password` holds. MD5 is not supported. See
 `examples/pgwire-roundtrip/` for a live round-trip against both.
 
 **TLS:** a `sslmode` param negotiates TLS via the pgwire SSLRequest

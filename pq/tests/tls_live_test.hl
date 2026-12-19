@@ -77,6 +77,89 @@ fn main() {
         "a wrong password, bound: " + wst.err.kind,
     );
 
+    // the password by its vault entry's name, in the vault `hale test`
+    // gives this file: no `password` here, bound and unbound; an entry the
+    // vault does not hold is refused, and `password` is not tried instead
+    let vault_dir = std::secret::vault_local_dir();
+    std::io::fs::mkdir(vault_dir) or discard; // there already is fine
+    std::io::fs::write_file(vault_dir + "/pond-pq", password) or raise;
+    let vaulted = pq::PgConn {
+        host: "localhost",
+        port: port,
+        user: "postgres",
+        vault: "pond-pq",
+        database: "postgres",
+        sslmode: "verify-full",
+        tls_options: mine,
+    };
+    let vst = vaulted.open();
+    std::test::assert(
+        vst.ok,
+        "the password from the vault: " + vst.err.kind + " " + vst.err.detail,
+    );
+    vaulted.close();
+    let vault_bound = pq::PgConn {
+        host: "localhost",
+        port: port,
+        user: "postgres",
+        vault: "pond-pq",
+        database: "postgres",
+        sslmode: "verify-full",
+        tls_options: mine,
+        channel_binding: "require",
+    };
+    let vbst = vault_bound.open();
+    std::test::assert(vbst.ok, "from the vault, bound: " + vbst.err.kind + " " + vbst.err.detail);
+    vault_bound.close();
+    let absent = pq::PgConn {
+        host: "localhost",
+        port: port,
+        user: "postgres",
+        password: password,
+        vault: "pond-pq-absent",
+        database: "postgres",
+        sslmode: "verify-full",
+        tls_options: mine,
+    };
+    let ast = absent.open();
+    std::test::assert(
+        !ast.ok && ast.err.kind == "auth_failed",
+        "an entry the vault lacks: auth_failed (" + ast.err.kind + ")",
+    );
+
+    // a server that asks for no password (trust, for the role pond_trust)
+    // consults neither: a missing entry is let in as a wrong password is,
+    // and channel_binding=require is what refuses such a server
+    let admin = conn(port, password, "verify-full", mine, "disable");
+    std::test::assert(admin.open().ok, "to make the trusted role");
+    let made = admin.exec("CREATE ROLE pond_trust LOGIN");
+    std::test::assert(made.ok, "the trusted role: " + made.err.detail);
+    admin.close();
+    let trusted = pq::PgConn {
+        host: "localhost",
+        port: port,
+        user: "pond_trust",
+        vault: "pond-pq-absent",
+        database: "postgres",
+        sslmode: "verify-full",
+        tls_options: mine,
+    };
+    let tst = trusted.open();
+    std::test::assert(tst.ok, "trust asks for no entry: " + tst.err.kind + " " + tst.err.detail);
+    trusted.close();
+    let demanding = pq::PgConn {
+        host: "localhost",
+        port: port,
+        user: "pond_trust",
+        vault: "pond-pq-absent",
+        database: "postgres",
+        sslmode: "verify-full",
+        tls_options: mine,
+        channel_binding: "require",
+    };
+    let dst = demanding.open();
+    std::test::assert(!dst.ok, "channel_binding=require refuses trust (" + dst.err.kind + ")");
+
     // refused: no client certificate, no CA to verify against, require
     // without TLS
     let bare = conn(
@@ -151,4 +234,22 @@ fn main() {
     let one = pool.query_all("SELECT 1 AS one");
     std::test::assert(one.ok && std::str::contains(one.csv, "1"), "a pooled query: " + one.csv);
     pool.close();
+
+    // a pool whose connections present the vault's entry
+    let vpool = pq::PgPool {
+        host: "localhost",
+        port: port,
+        user: "postgres",
+        vault: "pond-pq",
+        database: "postgres",
+        sslmode: "verify-full",
+        tls_options: mine,
+        size: 2,
+    };
+    let vpst = vpool.open();
+    std::test::assert(
+        vpst.ok && vpool.n == 2,
+        "a pool from the vault, every connection: " + vpst.err.detail,
+    );
+    vpool.close();
 }

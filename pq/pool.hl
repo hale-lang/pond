@@ -40,6 +40,9 @@ locus PgPool {
         // password — threaded into each PgConn.open() below; needed
         // only at auth time (SCRAM-SHA-256). Empty = trust auth.
         password: String = "";
+        // vault — threaded into each pooled PgConn, as `password` is: the
+        // name of the vault entry presented instead of it (see PgConn).
+        vault: String = "";
         database: String = "postgres";
         // sslmode — threaded into each pooled PgConn.open(). Same four
         // values + default "prefer" as PgConn (see wire.hl). A pool is
@@ -94,7 +97,7 @@ locus PgPool {
         let mut i = 0;
         while i < self.size {
             let c = PgConn { host: self.host, port: self.port,
-                user: self.user, password: self.password,
+                user: self.user, password: self.password, vault: self.vault,
                 database: self.database, sslmode: self.sslmode,
                 tls_options: self.tls_options, channel_binding: self.channel_binding };
             let st = c.open();

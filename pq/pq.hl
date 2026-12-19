@@ -69,6 +69,12 @@ locus PgConn {
         // requests SCRAM-SHA-256 (AuthenticationSASL). Empty = trust
         // auth (the server sends AuthenticationOk with no challenge).
         password: String = "";
+        // vault — the name of a `std::secret` vault entry holding the
+        // password, presented instead of `password` when set: revealed
+        // into the SCRAM exchange's `@secret` parameter in the one
+        // statement that uses it, never held here. Like `password`, not
+        // consulted when the server asks for none (trust).
+        vault: String = "";
         database: String = "postgres";
 
         // sslmode — TLS negotiation policy (caller-facing). One of
@@ -486,8 +492,18 @@ locus PgConn {
         let server_first = sasl_r_text(m2.body, m2.total);
 
         // compute the client-final message + expected server signature.
-        let cf = compute_client_final_bound(self.password, cfb, server_first, gs2,
-            if binding == "plus" { cert_hash } else { b"" });
+        let cf = if len(self.vault) > 0 {
+            compute_client_final_bound(
+                std::secret::Credential { vault: self.vault }.reveal_text(),
+                cfb,
+                server_first,
+                gs2,
+                if binding == "plus" { cert_hash } else { b"" },
+            )
+        } else {
+            compute_client_final_bound(self.password, cfb, server_first, gs2,
+                if binding == "plus" { cert_hash } else { b"" })
+        };
         if !cf.ok {
             return __SaslResult { ok: false, err_kind: "auth_failed",
                 err_detail: "auth: " + cf.err };
