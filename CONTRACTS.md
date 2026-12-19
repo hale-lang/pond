@@ -1124,7 +1124,10 @@ when `channel_binding` asks (2026-12-06). Negotiated at
 `password` is consumed only during the handshake. `vault` (`PgConn` and
 `PgPool`, default `""`; 2026-12-19) names a `std::secret` vault entry
 presented instead of `password`, revealed only into the SCRAM exchange; it
-wins when both are set, and a missing entry fails closed (`auth_failed`).
+wins when both are set, and a missing entry is `auth_failed` when the
+server asks for a password. A trust server asks for none, so neither
+`vault` nor `password` is consulted there; to refuse such a server, set
+`channel_binding: "require"`.
 
 **TLS** (2026-07-14, daydream-dvl): a `sslmode` param drives a
 STARTTLS-style pgwire SSLRequest at the top of `open()`, before

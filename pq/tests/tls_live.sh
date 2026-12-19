@@ -4,7 +4,8 @@
 # container of its own with TLS on, SCRAM passwords, and every TLS
 # connection required to present a client certificate the CA signed
 # (pg_hba `hostssl ... scram-sha-256 clientcert=verify-ca`), so the server
-# offers SCRAM-SHA-256-PLUS. Its key exchange groups are set to offer
+# offers SCRAM-SHA-256-PLUS; the role pond_trust, which the test creates,
+# is let in by trust. Its key exchange groups are set to offer
 # hybrid post-quantum X25519MLKEM768 first (`ssl_groups`, Postgres 18 or
 # later; Postgres 17 and earlier offer P-256 alone, whatever the client
 # asks), so a client whose OpenSSL has it (3.5 or later) negotiates it.
@@ -34,7 +35,7 @@ cert() { # <name> <subject> [extension]
 }
 cert server "/CN=localhost" "subjectAltName=DNS:localhost,IP:127.0.0.1"
 cert client "/CN=postgres"
-printf 'local all all trust\nhostssl all all all scram-sha-256 clientcert=verify-ca\n' > "$work/pg_hba.conf"
+printf 'local all all trust\nhostssl all pond_trust all trust clientcert=verify-ca\nhostssl all all all scram-sha-256 clientcert=verify-ca\n' > "$work/pg_hba.conf"
 chmod 0644 "$work"/*
 
 docker run -d --rm --name "$name" -p "127.0.0.1:$port:5432" \

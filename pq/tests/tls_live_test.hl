@@ -127,6 +127,39 @@ fn main() {
         "an entry the vault lacks: auth_failed (" + ast.err.kind + ")",
     );
 
+    // a server that asks for no password (trust, for the role pond_trust)
+    // consults neither: a missing entry is let in as a wrong password is,
+    // and channel_binding=require is what refuses such a server
+    let admin = conn(port, password, "verify-full", mine, "disable");
+    std::test::assert(admin.open().ok, "to make the trusted role");
+    let made = admin.exec("CREATE ROLE pond_trust LOGIN");
+    std::test::assert(made.ok, "the trusted role: " + made.err.detail);
+    admin.close();
+    let trusted = pq::PgConn {
+        host: "localhost",
+        port: port,
+        user: "pond_trust",
+        vault: "pond-pq-absent",
+        database: "postgres",
+        sslmode: "verify-full",
+        tls_options: mine,
+    };
+    let tst = trusted.open();
+    std::test::assert(tst.ok, "trust asks for no entry: " + tst.err.kind + " " + tst.err.detail);
+    trusted.close();
+    let demanding = pq::PgConn {
+        host: "localhost",
+        port: port,
+        user: "pond_trust",
+        vault: "pond-pq-absent",
+        database: "postgres",
+        sslmode: "verify-full",
+        tls_options: mine,
+        channel_binding: "require",
+    };
+    let dst = demanding.open();
+    std::test::assert(!dst.ok, "channel_binding=require refuses trust (" + dst.err.kind + ")");
+
     // refused: no client certificate, no CA to verify against, require
     // without TLS
     let bare = conn(

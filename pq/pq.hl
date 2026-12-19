@@ -72,7 +72,8 @@ locus PgConn {
         // vault — the name of a `std::secret` vault entry holding the
         // password, presented instead of `password` when set: revealed
         // into the SCRAM exchange's `@secret` parameter in the one
-        // statement that uses it, never held here.
+        // statement that uses it, never held here. Like `password`, not
+        // consulted when the server asks for none (trust).
         vault: String = "";
         database: String = "postgres";
 
