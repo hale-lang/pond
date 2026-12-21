@@ -39,25 +39,21 @@ fn main() {
     );
     std::test::assert_eq_str(nats::unsub_line(3, 0), "UNSUB 3\r\n", "UNSUB at once");
     std::test::assert_eq_str(nats::unsub_line(3, 1), "UNSUB 3 1\r\n", "UNSUB after one");
-    let c = nats::connect_line("ana", "secret", "", "probe", false);
+    // CONNECT carries no plaintext credential: its place is empty for
+    // with_secret to fill, from the sealed credential's one reveal
+    let raw = nats::sealed_connect_line("ana", "probe", false);
     std::test::assert(
-        std::str::starts_with(c, "CONNECT {") && std::str::ends_with(c, "}\r\n"),
-        "CONNECT is one JSON line: " + c,
+        std::str::starts_with(raw, "CONNECT {") && std::str::ends_with(raw, "}\r\n"),
+        "CONNECT is one JSON line: " + raw,
     );
     std::test::assert(
-        std::str::contains(c, "\"user\": \"ana\"")
-            && std::str::contains(c, "\"pass\": \"secret\"")
-            && std::str::contains(c, "\"echo\": false")
-            && std::str::contains(c, "\"headers\": true"),
-        "with the credentials and options: " + c,
+        std::str::contains(raw, "\"user\": \"ana\"")
+            && std::str::contains(raw, "\"pass\": \"\"")
+            && std::str::contains(raw, "\"echo\": false")
+            && std::str::contains(raw, "\"headers\": true"),
+        "with the options, its password left empty: " + raw,
     );
-    let t = nats::connect_line("ana", "secret", "tok", "", true);
-    std::test::assert(
-        std::str::contains(t, "\"auth_token\": \"tok\"") && !std::str::contains(t, "\"user\""),
-        "a token wins over user/pass: " + t,
-    );
-    // a sealed credential's place, filled (JSON-escaped) by with_secret
-    let sp = nats::with_secret(nats::sealed_connect_line("ana", "probe", false), "p\"w");
+    let sp = nats::with_secret(raw, "p\"w");
     std::test::assert(
         std::str::contains(sp, "\"user\": \"ana\"")
             && std::str::contains(sp, "\"pass\": \"p\\\"w\"")
@@ -68,6 +64,11 @@ fn main() {
     std::test::assert(
         std::str::contains(st, "\"auth_token\": \"tok\"") && !std::str::contains(st, "\"user\""),
         "with no user, as the token: " + st,
+    );
+    let sn = nats::sealed_connect_line("", "probe", true);
+    std::test::assert(
+        std::str::contains(sn, "\"auth_token\": \"\"") && std::str::contains(sn, "\"echo\": true"),
+        "no user and no credential: the token's place, empty: " + sn,
     );
 
     // ---- server frames

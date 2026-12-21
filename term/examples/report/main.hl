@@ -41,7 +41,7 @@ fn drive() {
     c.error("keys demo needs a tty — skipped");
 
     c.rule("notes");
-    c.bullet("ConsoleSink renders std::log events; Console renders app output");
+    c.bullet("std::log::ConsoleSink renders log events; Console renders app output");
     c.bullet("NO_COLOR / piped stdout degrade to plain text");
     c.rule("");
     // Sink-shape passthrough (write/line/newline) — Console

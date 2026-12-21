@@ -64,14 +64,14 @@ fn main() {
 
     App { conn: nats::NatsConn {
         url: url, jetstream: true, stream: stream,
-        consumer: nats::ConsumerSpec { durable: "e2e" }, run_for_ms: 3500
+        consumer: nats::ConsumerSpec { durable: "e2e" }, run_for: 3500ms
     } };
 
     // the stream holds each message once
     nats::js_consumer_create(c, stream, nats::ConsumerSpec { durable: "count" }) or discard;
     let mut stored = 0;
     while stored < 40 {
-        let m = nats::js_next(c, stream, "count", 300) or nats::NatsMsg { subject: "none" };
+        let m = nats::js_next(c, stream, "count", 300ms) or nats::NatsMsg { subject: "none" };
         if m.subject == "none" { break; }
         stored = stored + 1;
     }

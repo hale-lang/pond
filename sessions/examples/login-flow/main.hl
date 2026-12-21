@@ -7,35 +7,32 @@
 //   3. Detect a tampered cookie (flipped byte in the HMAC).
 //   4. Detect an expired cookie (deadline already passed).
 //
+// The HMAC key is never held as `Bytes` here: a sealed
+// `std::secret::Signer { key_file: ... }` names a source, and the key
+// stays inside the sealed signer.
+//
 // Vendored normally, the imports look like:
 //
 //     import "vendor/pond/sessions" as sess;
-//     import "vendor/pond/crypto"   as crypto;
 //
-// In-tree we reach the libs via relative paths.
+// In-tree we reach the lib via a relative path.
 
 import "../.." as sess;
-import "../../../crypto" as crypto;
 
 locus LoginFlow {
     params {
-        // 32-byte HMAC secret. Production would load this from
-        // an env var or KMS; the demo uses a fixed seed so the
-        // run is reproducible.
-        secret_hex: String =
-            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         // Pass-counter for cosmetic reporting.
         passes: Int = 0;
         fails: Int = 0;
     }
 
     run() {
-        // Public surface is bare free fns (post-hale A3 /
-        // f9068fa). The fallible `verify_cookie(...) or ...`
-        // already reached across the import alias before A3 via
-        // `lower_or_disp`; the non-fallible `sign_payload` /
-        // `get_value` / `set_value` calls work the same way now.
-        let secret = crypto::hex_decode(self.secret_hex) or raise;
+        // Sealed signer over a key file written for this run. Nothing
+        // outside the sealed signer ever sees the key bytes.
+        let key_path =
+            "/tmp/pond_sessions_login_flow_" + to_string(std::process::pid()) + ".key";
+        std::io::fs::write_file(key_path, "login-flow-demo-secret-0123456789") or discard;
+        let signer = std::secret::Signer { key_file: key_path };
 
         // ---- (1) sign a session -----------------------------
         let issued = sess::set_value(
@@ -44,17 +41,17 @@ locus LoginFlow {
         );
         let issued2 = sess::set_value(issued, "role", "admin");
 
-        // The free-fn surface takes (secret, session, now, ttl)
+        // The free-fn surface takes (signer, session, now, ttl)
         // directly so we can drive a deterministic clock.
-        let now = 100;
-        let cookie_value = sess::sign_payload(secret, issued2, now, 3600);
+        let now = std::time::time_from_unix(100);
+        let cookie_value = sess::sign_payload(signer, issued2, now, 3600s);
         let cookie_header = "session=" + cookie_value;
 
         println("issued cookie: ", cookie_header);
 
         // ---- (2) read it back, still within the TTL window --
-        let later = 200;
-        let read_back = sess::verify_cookie(secret, cookie_header, later)
+        let later = std::time::time_from_unix(200);
+        let read_back = sess::verify_cookie(signer, cookie_header, later)
         or self.note_unexpected_err(err);
         self.check_eq_str("round-trip id", read_back.id, "u-42");
         self.check_eq_str("round-trip user", sess::get_value(read_back, "user"), "alice");
@@ -72,38 +69,37 @@ locus LoginFlow {
         let mut flipped_ch = "A";
         if last_ch == "A" { flipped_ch = "B"; }
         let tampered = "session=" + cookie_value[0..(cv_len - 1)] + flipped_ch;
-        let _ = sess::verify_cookie(secret, tampered, later)
+        let _ = sess::verify_cookie(signer, tampered, later)
         or self.expect_err("tamper", err);
 
         // ---- (4) expiry detection ---------------------------
         // Same cookie, but "now" is 1 hour and 1 second past the
         // signing time. The 3600s TTL means it's expired.
-        let way_later = now + 3601;
-        let _ = sess::verify_cookie(secret, cookie_header, way_later)
+        let way_later = std::time::time_from_unix(3701);
+        let _ = sess::verify_cookie(signer, cookie_header, way_later)
         or self.expect_err("expired", err);
 
         // ---- (5) missing cookie -----------------------------
-        let _ = sess::verify_cookie(secret, "", later)
+        let _ = sess::verify_cookie(signer, "", later)
         or self.expect_err("missing", err);
-        let _ = sess::verify_cookie(secret, "other=foo; another=bar", later)
+        let _ = sess::verify_cookie(signer, "other=foo; another=bar", later)
         or self.expect_err("missing-among-others", err);
 
         // ---- (6) SessionStore locus surface -----------------
-        // `read` is now `fallible(SessionError)` per the v0.8.1
-        // two-channel rule. Inside this lifecycle `run()` body we
-        // can't `or raise`, so we address failures with an
-        // error-check fn (spec/styleguide.md § 7).
+        // `read` is `fallible(SessionError)` per the v0.8.1
+        // two-channel rule, and the locus is `@sealed`: its signer
+        // and ttl are read only from inside its own methods.
         let store = sess::SessionStore {
-            secret: secret,
-            ttl_seconds: 60
+            signer: signer,
+            ttl: 60s
         };
         let issued_via_store = store.write(issued2);
         println("store-issued: ", issued_via_store);
 
         let recovered = store.read(issued_via_store)
         or self.note_unexpected_err(err);
-        // Note: SessionStore.read uses now_seconds() (wall clock),
-        // not the deterministic clock above, so the round-trip
+        // Note: SessionStore.read uses std::time::current() (wall
+        // clock), not the deterministic clock above, so the round-trip
         // here is the realistic path.
         self.check_eq_str("store round-trip id", recovered.id, "u-42");
 
@@ -124,6 +120,8 @@ locus LoginFlow {
         } else {
             println("login-flow: OK");
         }
+
+        std::io::fs::unlink(key_path) or discard;
     }
 
     // ---- Helpers ---------------------------------------------

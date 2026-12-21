@@ -42,17 +42,20 @@ fn main() {
     std::test::assert(!s0.intensity_check(),
         "second failure blocked when max_restarts=0");
 
-    // ----- negative window: every failure opens a fresh window -----
-    // (now - window_start) > -1 always holds, so the count resets
-    // to 1 on every call and the gate never trips.
+    // ----- zero window: every failure opens a fresh window -----
+    // A 1ms sleep between calls makes the elapsed monotonic time
+    // exceed the 0ns window, so the count resets to 1 on every call
+    // and the gate never trips.
     let stratn = sup::SupStrategy { kind: "one_for_one" };
     let sn = sup::Supervisor {
         strategy: stratn,
         max_restarts: 1,
-        window_seconds: -1
+        window: 0ns
     };
     std::test::assert(sn.intensity_check(), "expired window: 1st permitted");
+    std::time::sleep(1ms);
     std::test::assert(sn.intensity_check(), "expired window: 2nd permitted");
+    std::time::sleep(1ms);
     std::test::assert(sn.intensity_check(), "expired window: 3rd permitted");
     std::test::assert_eq_int(sn.restart_count, 1,
         "each expired-window failure restarts the count at 1");

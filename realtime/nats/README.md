@@ -2,6 +2,14 @@
 
 > **Requires hale v0.40.0 or later** for `tls_options`
 > (`std::io::tls::Options`, hale RFC #2298 P2; 2026-12-06).
+>
+> **Breaking in Hale 0.55:** the `*_ms: Int` durations are native
+> `Duration` params (`ack_window`, `run_for`, `reconnect_max`,
+> `latest_confirm`, `latest_backoff_max`, `max_age`, `duplicate_window`,
+> `ack_wait`, and the `wait`/`delay`/`expires` arguments of `js_next`,
+> `js_nak` and `JsPuller.fetch`), and the plaintext `pass`/`token`
+> params and `connect_line` are gone: only `user` and the sealed
+> `std::secret::Credential` remain (see Credentials below).
 
 A NATS client — core protocol and JetStream — and a `std::bus`
 adapter built on it, so a program's topics can travel over a NATS
@@ -73,15 +81,16 @@ until the server has it:
 - **`jetstream: true`:** the PubAck of the stream that takes its
   subject.
 
-A message still unacknowledged `ack_window_ms` (default 10 s) after
-`send` handed it over violates the conn's `delivery` closure. That
-collapses the conn to its owner, and `c.last_error` says which message
-and why (for example `message 7 on orders.new unacknowledged after
-10000 ms: jetstream refused message 7: no stream takes it (503)`).
+A message still unacknowledged `ack_window` (a `Duration`, default
+`10s`) after `send` handed it over violates the conn's `delivery`
+closure. That collapses the conn to its owner, and `c.last_error` says
+which message and why (for example `message 7 on orders.new
+unacknowledged after 10000 ms: jetstream refused message 7: no stream
+takes it (503)`).
 Silence is a violation, not a stall.
 
 A lost connection is retried with backoff (50 ms doubling to
-`reconnect_max_ms`). After it reconnects, the conn subscribes again,
+`reconnect_max`, a `Duration`, default `2s`). After it reconnects, the conn subscribes again,
 re-attaches the durable consumer, and writes everything still
 unacknowledged again.
 
@@ -100,10 +109,10 @@ server has not confirmed:
   violation, and the conn never collapses for it. A message over the
   server's `max_payload` is said on `last_error` and not tried again.
 - A server that stops answering is noticed. A latest-value write still
-  unconfirmed `latest_confirm_ms` (default 2000) after its PING, with no
-  PONG of any kind meanwhile, closes the connection. The conn dials
-  again after a wait of 1 s, doubling with each such close up to
-  `latest_backoff_max_ms` (default 30000), and then writes the newest
+  unconfirmed `latest_confirm` (a `Duration`, default `2s`) after its
+  PING, with no PONG of any kind meanwhile, closes the connection. The
+  conn dials again after a wait of 1 s, doubling with each such close up
+  to `latest_backoff_max` (a `Duration`, default `30s`), and then writes the newest
   of each subject again. Only a confirmed latest-value write resets the
   wait; a dial alone does not, so a server that takes the connection
   and then goes silent is dialled ever less often, never hammered.
@@ -227,14 +236,15 @@ sends.
   delivered (no connection, or no stream takes the subject) is said as a
   `warn` on `std::log` (logger `nats`) and dropped.
 - `url` "" publishes nothing.
-- Credentials are as on `NatsClient`: `user`, `pass`, `token`, or a
-  sealed `credential`.
+- Credentials are as on `NatsClient`: `user`, and a sealed
+  `credential` (its password, or with no `user` the token).
 
 A program that publishes much holds a `NatsConn` instead.
 
 ### Ending
 
-`run_for_ms` (> 0) ends the conn's loop after that long. Tests and the
+`run_for` (a `Duration`, > `0ns`) ends the conn's loop after that
+long. Tests and the
 example use it, because a pinned loop never sees a drain: neither the
 end of the main locus's `run()` nor SIGTERM reaches it
 (`COMPILER-BUGS.md` § 3). Without it, the program runs until killed,
@@ -243,7 +253,11 @@ and messages not yet acknowledged at that moment are not audited.
 ## NatsClient — one connection, owner-driven
 
 ```hale
-let c = nats::NatsClient { url: "nats://user:pass@127.0.0.1:4222" };
+let c = nats::NatsClient {
+    url: "nats://127.0.0.1:4222",
+    user: "svc",
+    credential: std::secret::Credential { env_var: "NATS_PASSWORD" },
+};
 if !c.open() { println(c.last_error); }
 let sid = c.sub_to("orders.>", "") or raise;
 c.pub_msg("orders.new", "", payload) or raise;
@@ -279,12 +293,13 @@ c.close();
   verify, a group the linked OpenSSL lacks).
   `tests/tls_live.sh` runs `tests/tls_live_test.hl` against a nats-server
   of its own with a throwaway CA and client certificates required.
-- **Credentials.** `user`/`pass` or `token`, as params or in the URL
-  (`nats://user:pass@host`, `nats://token@host`), or sealed:
-  `credential: std::secret::Credential { vault: "nats-password" }` is
-  `user`'s password, or with no `user` the token. It is revealed only
-  on the line that writes CONNECT; when it names a source, `pass`,
-  `token` and a URL's password are not used. `NatsConn` takes the same
+- **Credentials.** `user` names the account, and a sealed
+  `std::secret::Credential` is the password (`user`'s) or, with no
+  `user`, the token:
+  `credential: std::secret::Credential { vault: "nats-password" }`. It
+  is revealed only on the line that writes CONNECT, never kept in a
+  `String` field. There are no `pass` or `token` params any more: a
+  credential with no source presents nothing. `NatsConn` takes the same
   `credential` param and presents it on every (re)connect. NKey and JWT
   credentials are not supported yet. They are possible now: hale's
   stdlib signs Ed25519 (`std::crypto::ed25519_sign`), which an NKey's
@@ -315,9 +330,9 @@ Free fns over a client you own:
 let spec = nats::StreamSpec {
     name: "WORK", subjects: "work.>",
     retention: "workqueue",           // gone once acked; consumers may not overlap
-    max_age_ms: 600000,               // no message older than 10 min
+    max_age: 10m,                     // no message older than 10 min
     max_msgs_per_subject: 1024, discard: "new", discard_new_per_subject: true,   // a full subject refuses
-    duplicate_window_ms: 120000,      // a Nats-Msg-Id is remembered 2 min
+    duplicate_window: 2m,             // a Nats-Msg-Id is remembered 2 min
     allow_msg_ttl: true,              // a publish may set its own Nats-TTL (nats-server 2.11)
 };
 nats::js_stream_create_with(c, spec) or nats::js_stream_update(c, spec);   // create, or bring it up to date
@@ -326,7 +341,7 @@ nats::js_consumer_create(c, "WORK", nats::ConsumerSpec { durable: "w_a", filter:
 
 `StreamSpec` leaves out of the request what is at its default, for the
 server to fill in: `retention` "limits", `storage` "file", every limit
-0 (none), `discard` "old", `duplicate_window_ms` 0 (the server's 2
+0ns (none), `discard` "old", `duplicate_window` 0s (the server's 2
 minutes). A full subject with `discard: "new"` and
 `discard_new_per_subject` refuses the publish (kind `jetstream`, "maximum
 messages per subject exceeded"); without `discard_new_per_subject` the
@@ -338,7 +353,7 @@ per-subject limit drops the subject's oldest instead.
 | `js_stream_delete(c, name)` | |
 | `js_stream_create_with(c, spec: StreamSpec)` | a stream with the settings below (again unchanged: not an error; with other settings: refused, see `js_stream_update`) |
 | `js_stream_update(c, spec: StreamSpec)` | give an existing stream `spec`'s settings, all of them (one left at its default goes back to it); its messages stay |
-| `js_consumer_create(c, stream, spec: ConsumerSpec)` | a durable pull consumer, explicit acks, `deliver` as above, optional `filter`, `ack_wait_ms`, `max_ack_pending` and `max_deliver` (again unchanged: re-attaches, keeping its place) |
+| `js_consumer_create(c, stream, spec: ConsumerSpec)` | a durable pull consumer, explicit acks, `deliver` as above, optional `filter`, `ack_wait` (a `Duration`), `max_ack_pending` and `max_deliver` (again unchanged: re-attaches, keeping its place) |
 | `js_consumer_delete(c, stream, consumer)` | delete a durable, and its place in the stream; the messages stay |
 | `js_publish(c, subject, data) -> PubAck` | publish and wait for the stream to store it (`kind: "jetstream"` if no stream takes the subject) |
 | `js_publish_id(c, subject, id, data) -> PubAck` | the same, with a `Nats-Msg-Id` header: inside the stream's duplicate window a second publish of `id` is not stored again (`duplicate: true`, the first one's `seq`) |
@@ -356,9 +371,9 @@ its `max_msgs_per_subject` on a stream that discards new, 10059 no such
 stream, 10014 no such consumer, 10037 no such message for
 `js_stream_msg_get`/`_next` (kind `no_messages`). These were observed
 on nats-server 2.11.17.
-| `js_next(c, stream, consumer, wait_ms) -> NatsMsg` | the next message, or `kind: "no_messages"` |
+| `js_next(c, stream, consumer, wait: Duration) -> NatsMsg` | the next message, or `kind: "no_messages"` |
 | `js_ack(c, msg)` | acknowledge it; unacknowledged, it comes again after the ack wait |
-| `js_nak(c, msg, delay_ms)` | hand it back: delivered again after `delay_ms` (0: at once) |
+| `js_nak(c, msg, delay: Duration)` | hand it back: delivered again after `delay` (`0ms`: at once) |
 | `js_term(c, msg)` | give up on it: never delivered again |
 | `js_meta(msg.reply) -> JsMeta` | the delivery metadata in its reply subject: stream, consumer, `delivered` count, stream and consumer sequence, `timestamp_ns`, `pending`, `domain` (kind `jetstream` if it is not a `$JS.ACK` subject) |
 | `header_value(headers, name)` | one header's value from a header block, any case ("" when absent) |
@@ -378,20 +393,20 @@ connection and one loop.
 let pa = nats::JsPuller { stream: "WORK", consumer: "w_a" };
 let pb = nats::JsPuller { stream: "WORK", consumer: "w_b" };
 while running {
-    if pa.wants_pull() { pa.fetch(c, 4, 5000, false) or raise; }   // batch 4, expires 5 s
-    if pb.wants_pull() { pb.fetch(c, 1, 0, true) or raise; }       // batch 1, no_wait
+    if pa.wants_pull() { pa.fetch(c, 4, 5s, false) or raise; }     // batch 4, expires 5 s
+    if pb.wants_pull() { pb.fetch(c, 1, 0ms, true) or raise; }     // batch 1, no_wait
     if !c.read_msg(250ms) { continue; }
     if pa.owns(c.last) {
         let got = pa.take(c.last);
         if got.kind == "msg" {
             let meta = nats::js_meta(got.msg.reply) or raise;       // delivered, sequences, timestamp
-            ... nats::js_ack(c, got.msg) or raise;                  // or js_nak(c, got.msg, 2000) / js_term
+            ... nats::js_ack(c, got.msg) or raise;                  // or js_nak(c, got.msg, 2s) / js_term
         }
     } else if pb.owns(c.last) { ... }
 }
 ```
 
-- `fetch(c, batch, expires_ms, no_wait)` subscribes the inbox the first
+- `fetch(c, batch, expires: Duration, no_wait)` subscribes the inbox the first
   time (or call `open(c)` first), publishes
   `$JS.API.CONSUMER.MSG.NEXT.<stream>.<consumer>` with its reply on
   `<inbox>.<n>`, the n-th pull's own subject, and returns.
@@ -413,8 +428,8 @@ while running {
   hands them out after.
 - `no_wait` (nats-server 2.11, observed): a batch of n brings what the
   consumer has, up to n, then a 404 if that was fewer than n; nothing
-  there is a 404 at once. With `expires_ms` too, a consumer with
-  nothing is waited on for up to `expires_ms`, then a 408; one with
+  there is a 404 at once. With `expires` too, a consumer with
+  nothing is waited on for up to `expires`, then a 408; one with
   some still ends with a 404 once they are handed out.
 
 ## NatsFake — no broker
@@ -424,7 +439,8 @@ so the adapter and bindings stay as they are.
 
 - **Outbound.** Everything sent is kept, and acknowledged at once. With
   `ack: false` nothing is acknowledged, and the same `delivery` closure
-  fires once a message is older than `ack_window_ms`. A latest-value
+  fires once a message is older than `ack_window` (a `Duration`,
+  default `10s`). A latest-value
   binding's messages are kept (and counted in `latest`) but never
   audited, as on the conn.
 - **Inbound.** Messages come from `inject(subject, bytes)`, or from
@@ -509,7 +525,7 @@ hale build realtime/nats/examples/bridge/ && ./realtime/nats/examples/bridge/bri
   CLOSED. Programs bind `nats::NatsAdapter { … }` directly, which is
   also how a binding picks its `delivery`.
 - **pond COMPILER-BUGS § 3** (a drain reaches a pinned loop): nothing
-  changes here. The loop already ends on `self.draining`; `run_for_ms`
+  changes here. The loop already ends on `self.draining`; `run_for`
   becomes optional.
 - **hale#1037, hale#1033** (vec and field retire): `NatsMsgLog` could
   become a vec of `Outbound`. There is no hurry, since it is also the

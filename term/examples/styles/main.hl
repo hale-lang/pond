@@ -59,7 +59,7 @@ fn ladder(p: Int) {
 fn raw_probe() -> Int {
     let raw = term::RawMode { };
     if !raw.is_active() { return -2; }
-    return term::read_byte(50);
+    return term::read_byte(50ms);
 }
 
 fn show_profile(profile: Int) {

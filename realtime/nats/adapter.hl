@@ -24,7 +24,7 @@
 // contract, so the conn keeps every outbound message until the server
 // has it — a PING barrier's PONG in core mode, the stream's PubAck with
 // `jetstream` — writes it again after a reconnect, and audits the gap:
-// a message still unacknowledged `ack_window_ms` after it was sent is a
+// a message still unacknowledged `ack_window` after it was sent is a
 // violation of `delivery`, which collapses the conn to its owner
 // (`on_failure(c: NatsConn, err: ClosureViolation)`; `c.last_error`
 // says which message and why).
@@ -34,7 +34,7 @@
 // of each of its subjects that the server has not confirmed, writes it
 // when it can, and never audits it (`Delivery`); a connection that
 // stops confirming it is closed and dialled again with a growing wait
-// (`latest_confirm_ms`).
+// (`latest_confirm`).
 //
 // Inbound subjects under `untyped` skip the topics: they go out on
 // `NatsInbound` as they arrived, for a subscriber that reads the bytes
@@ -78,8 +78,6 @@ locus NatsPublisher {
         subject_prefix: String = "";
         name: String = "hale-bus-publisher";
         user: String = "";
-        pass: String = "";
-        token: String = "";
         // sealed: `user`'s password, or with no `user` the token,
         // revealed only on the CONNECT line (see NatsClient)
         credential: std::secret::Credential = std::secret::Credential { };
@@ -94,8 +92,6 @@ locus NatsPublisher {
             url: self.url,
             name: self.name,
             user: self.user,
-            pass: self.pass,
-            token: self.token,
             timeout: self.timeout,
             tls_options: self.tls_options,
         };
@@ -129,12 +125,9 @@ locus NatsConn {
     params {
         url: String = "nats://127.0.0.1:4222";
         user: String = "";
-        pass: String = "";
-        token: String = "";
         // Sealed (std::secret): `user`'s password, or with no `user` the
-        // token. Revealed only on the line that writes CONNECT; when it
-        // names a source (`vault:`, `env_var:`), `pass` and `token` are
-        // not used.
+        // token. Revealed only on the line that writes CONNECT, never
+        // kept in a field: the only credential this conn takes.
         credential: std::secret::Credential = std::secret::Credential { };
         name: String = "hale-bus";
         // How long a dial or a handshake may wait: a server that never
@@ -181,22 +174,22 @@ locus NatsConn {
         pull_batch: Int = 64;
         // A message unacknowledged this long after it was queued is a
         // violation of `delivery` (at-least-once bindings only).
-        ack_window_ms: Int = 10000;
-        // > 0: run() returns after this long (tests, examples, and a
+        ack_window: Duration = 10s;
+        // > 0ns: run() returns after this long (tests, examples, and a
         // bounded run while a pinned loop cannot see a drain —
         // pond COMPILER-BUGS.md #3).
-        run_for_ms: Int = 0;
-        reconnect_max_ms: Int = 2000;
+        run_for: Duration = 0s;
+        reconnect_max: Duration = 2s;
         // Latest-value liveness. A latest-value write the server has not
-        // confirmed `latest_confirm_ms` after its PING (no PONG at all
+        // confirmed `latest_confirm` after its PING (no PONG at all
         // meanwhile) closes the connection: a server that takes the
         // connection and then goes silent would otherwise be written to
         // forever, the newest value never confirmed. It is dialled again
         // after a wait that starts at 1 s and doubles up to
-        // `latest_backoff_max_ms`; only a confirmed latest-value write
+        // `latest_backoff_max`; only a confirmed latest-value write
         // resets the wait, a dial alone does not.
-        latest_confirm_ms: Int = 2000;
-        latest_backoff_max_ms: Int = 30000;
+        latest_confirm: Duration = 2s;
+        latest_backoff_max: Duration = 30s;
 
         client: NatsClient = NatsClient { };
         // pending message i is message number base_id + i; acks[i] is 1
@@ -276,7 +269,7 @@ locus NatsConn {
 
     // Record why delivery is in trouble.
     // @unbounded: once per refused publish, server error, liveness drop
-    // (at most one per `latest_confirm_ms` plus its backoff), or the
+    // (at most one per `latest_confirm` plus its backoff), or the
     // violation that ends this conn.
     @unbounded
     fn note(what: String, detail: String) {
@@ -293,8 +286,6 @@ locus NatsConn {
     birth() {
         self.client.url = self.url;
         self.client.user = self.user;
-        self.client.pass = self.pass;
-        self.client.token = self.token;
         self.client.name = self.name;
         self.client.timeout = self.timeout;
         self.client.inbox_prefix = self.inbox_prefix;
@@ -442,13 +433,13 @@ locus NatsConn {
         self.latest_wait = if waiting { std::time::monotonic() } else { 0ns };
     }
 
-    // A latest-value write unconfirmed for `latest_confirm_ms`: close the
+    // A latest-value write unconfirmed for `latest_confirm`: close the
     // connection, and dial again after the liveness backoff. True when it
     // was closed. What it held is written again after the redial, as after
     // any reconnect.
     fn latest_unconfirmed(now: Duration) -> Bool {
         if self.latest_wait == 0ns { return false; }
-        if now - self.latest_wait < self.latest_confirm_ms * 1ms { return false; }
+        if now - self.latest_wait < self.latest_confirm { return false; }
         self.client.close();
         self.latest_wait = 0ns;
         self.latest_drops = self.latest_drops + 1;
@@ -457,12 +448,12 @@ locus NatsConn {
         } else {
             2 * self.latest_backoff
         };
-        if self.latest_backoff > self.latest_backoff_max_ms * 1ms {
-            self.latest_backoff = self.latest_backoff_max_ms * 1ms;
+        if self.latest_backoff > self.latest_backoff_max {
+            self.latest_backoff = self.latest_backoff_max;
         }
         self.retry_at = now + self.latest_backoff;
         self.note(
-            "latest-value write unconfirmed after " + to_string(self.latest_confirm_ms)
+            "latest-value write unconfirmed after " + to_string(self.latest_confirm / 1ms)
                 + " ms: connection closed, dialling again in ",
             to_string(self.latest_backoff / 1ms) + " ms",
         );
@@ -692,13 +683,13 @@ locus NatsConn {
     fn audit(now: Int) fallible(ClosureViolation) {
         if self.head >= self.pending.len() { return; }
         let queued = self.queued.get(self.head) or now;
-        if now - queued < self.ack_window_ms * 1000000 { return; }
+        if now - queued < self.ack_window / 1ms * 1000000 { return; }
         // the cause, not `last_error`: an earlier verdict fed back in
         // would grow the field by a verdict per audit
         let why = if len(self.cause) > 0 { self.cause } else { "no acknowledgement" };
         self.last_error = "message " + to_string(self.base_id + self.head) + " on "
             + self.pending.subject_at(self.head) + " unacknowledged after "
-            + to_string(self.ack_window_ms) + " ms: " + why;
+            + to_string(self.ack_window / 1ms) + " ms: " + why;
         violate delivery;
     }
 
@@ -710,9 +701,7 @@ locus NatsConn {
                 self.backoff = 0ns;
             } else {
                 self.backoff = if self.backoff == 0ns { 50ms } else { 2 * self.backoff };
-                if self.backoff > self.reconnect_max_ms * 1ms {
-                    self.backoff = self.reconnect_max_ms * 1ms;
-                }
+                if self.backoff > self.reconnect_max { self.backoff = self.reconnect_max; }
                 self.retry_at = now + self.backoff;
                 return;
             }
@@ -753,7 +742,7 @@ locus NatsConn {
         let started = std::time::monotonic();
         while !self.draining {
             let now = std::time::monotonic();
-            if self.run_for_ms > 0 && now - started >= self.run_for_ms * 1ms { break; }
+            if self.run_for > 0ns && now - started >= self.run_for { break; }
             self.step(now);
             // a violation has begun the drain; the loop reads `draining` next
             self.audit(std::time::monotonic_ns()) or discard;

@@ -3,7 +3,7 @@
 // less-+F-shaped: loads a log file, follows appends live
 // (tail -f), scrolls, filters as you type, colors by level,
 // and highlights filter matches. Pairs naturally with
-// pond/logfmt output (watch a FileSink's file live), but any
+// `std::log::FileSink` output (watch its file live), but any
 // line-oriented file works.
 //
 //   logview <file> [max_frames]

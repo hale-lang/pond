@@ -72,7 +72,7 @@ type Event {
     btn: String; x: Int; y: Int;  // mouse (1-based cells)
     w: Int; h: Int;               // resize
 }
-fn next_event(timeout_ms: Int) -> Event;   // Program calls this for you
+fn next_event(timeout: Duration) -> Event; // Program calls this for you
 
 // screen.hl — cell grid + diff renderer (0-based x, y)
 locus Screen {
@@ -172,12 +172,11 @@ hale build tui/examples/dashboard/ && ./tui/examples/dashboard/dashboard
   its whole process group is TERM'd on quit.
 - `examples/metricsdash/` — **a real app**: live Prometheus
   metrics dashboard. Scrapes a text-exposition URL (via
-  pond/http/client — end apps may import multiple pond libs)
-  or file on an interval; renders each series with current
-  value, per-second rate for counters, and a sparkline of
-  recent samples; '/' filters, 'p' pauses.
+  `std::http::get`) or file on an interval; renders each series
+  with current value, per-second rate for counters, and a
+  sparkline of recent samples; '/' filters, 'p' pauses.
   `metricsdash http://host:port/metrics` — points at any
-  pond/metrics `Registry.render()` endpoint or node_exporter.
+  Prometheus text-exposition endpoint or node_exporter.
 - `examples/procpanel/` — **a real app**: foreman/pm2-shaped
   process supervisor. Reads a Procfile, launches every entry
   detached (output → per-process log files the panel tails),

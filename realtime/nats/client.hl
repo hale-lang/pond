@@ -81,12 +81,11 @@ locus NatsClient {
     params {
         url: String = "nats://127.0.0.1:4222";
         user: String = "";
-        pass: String = "";
-        token: String = "";
         // Sealed (std::secret): `user`'s password, or with no `user` the
         // token. Revealed only on the line that writes CONNECT, never kept
-        // in a field; when it names a source (`vault:`, `env_var:`),
-        // `pass`, `token` and a URL's own password are not used.
+        // in a field: the only credential this client takes (a URL's own
+        // `user:pass@` fills `user` only when it is empty, its password is
+        // not read).
         credential: std::secret::Credential = std::secret::Credential { };
         name: String = "";
         // false: this connection's own publishes are not delivered back
@@ -146,7 +145,8 @@ locus NatsClient {
         return NatsError { kind: kind, detail: detail };
     }
 
-    // scheme://[user:pass@]host[:port]
+    // scheme://[user[:pass]@]host[:port]: the user is taken, a password
+    // there is not (a sealed credential is the only one)
     /// The TLS options this connection dials with: `tls_options`, with the
     /// URL's CA in place of `ca_file` when the URL named one.
     fn tls_for_dial() -> std::io::tls::Options {
@@ -183,14 +183,7 @@ locus NatsClient {
         if slash >= 0 { rest = rest[0..slash]; }
         let at = std::str::index_of(rest, "@");
         if at >= 0 {
-            let cred = rest[0..at];
             rest = rest[(at + 1)..len(rest)];
-            let colon = std::str::index_of(cred, ":");
-            if colon < 0 { if len(self.token) == 0 { self.token = cred; } }
-            else if len(self.user) == 0 {
-                self.user = cred[0..colon];
-                self.pass = cred[(colon + 1)..len(cred)];
-            }
         }
         let pc = std::str::index_of(rest, ":");
         if pc < 0 { self.host = rest; self.port = 4222; }
@@ -286,20 +279,16 @@ locus NatsClient {
             self.io.set_recv_deadline(self.timeout);
         }
         // a sealed credential is revealed here only, straight into the
-        // CONNECT it authenticates
-        let sent = if credential.ready() {
-            self.write_str(
-                with_secret(
-                    sealed_connect_line(self.user, self.name, self.echo),
-                    credential.reveal_text(),
-                )
-                    + ping_line(),
+        // CONNECT it authenticates; a credential with no source leaves
+        // the place empty (an unauthenticated connection, or one the
+        // server refuses)
+        let sent = self.write_str(
+            with_secret(
+                sealed_connect_line(self.user, self.name, self.echo),
+                credential.reveal_text(),
             )
-        } else {
-            self.write_str(
-                connect_line(self.user, self.pass, self.token, self.name, self.echo) + ping_line(),
-            )
-        };
+                + ping_line(),
+        );
         if !sent {
             self.io.close();
             return false;

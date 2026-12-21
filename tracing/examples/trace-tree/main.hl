@@ -42,7 +42,7 @@ locus SpanSink {
     // @unbounded: a demo that collects every span it is shown and prints them once
     @unbounded
     fn on_span(s: trace::Span) {
-        let dur_ns = s.end_ns - s.start_ns;
+        let dur_ns = (s.end - s.start) / 1ns;
         self.rows = self.rows
             + s.id.id + "\t"
             + s.parent.id + "\t"

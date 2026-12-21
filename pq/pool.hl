@@ -42,28 +42,28 @@ locus PgPool {
         port: Int = 5432;
         /// Startup user name for every pooled connection.
         user: String = "postgres";
-        // password — threaded into each PgConn.open() below; needed
-        // only at auth time (SCRAM-SHA-256). Empty = trust auth.
-        /// SCRAM password threaded into each pooled PgConn.open().
-        password: String = "";
-        // vault — threaded into each pooled PgConn, as `password` is: the
-        // name of the vault entry presented instead of it (see PgConn).
-        /// Vault entry name threaded into each pooled PgConn.
-        vault: String = "";
+        // credential — the sealed SCRAM credential each pooled connection
+        // presents; needed only at auth time. Not `ready()` leaves the
+        // password empty, which is trust auth. One credential for the
+        // whole pool (a locus cannot be copied into the per-connection
+        // PgConn literals), revealed once per connection in open() and
+        // handed to that PgConn's __open_with_secret.
+        /// Sealed SCRAM credential each pooled connection presents.
+        credential: std::secret::Credential = std::secret::Credential { };
         /// Startup database name for every pooled connection.
         database: String = "postgres";
-        // sslmode — threaded into each pooled PgConn.open(). Same four
-        // values + default "prefer" as PgConn (see wire.hl). A pool is
+        // sslmode — the same SslMode enum as PgConn (wire.hl):
+        // Disable | Prefer (default) | Require | VerifyFull. A pool is
         // homogeneous (one host/port/sslmode), so every connection
         // negotiates the SAME transport.
-        /// TLS policy threaded into each pooled PgConn.open().
-        sslmode: String = "prefer";
+        /// TLS policy (SslMode) for every pooled connection: Prefer by default.
+        sslmode: SslMode = SslMode::Prefer;
         // tls_options, channel_binding — threaded into each pooled
         // PgConn, as sslmode is (see PgConn).
         /// TLS options threaded into each pooled PgConn.
         tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
-        /// SCRAM channel binding threaded into each pooled PgConn.
-        channel_binding: String = "disable";
+        /// SCRAM channel binding (ChannelBinding) for every pooled connection.
+        channel_binding: ChannelBinding = ChannelBinding::Disable;
         /// Number of connections to open into the pool.
         size: Int = 4;
 
@@ -111,11 +111,18 @@ locus PgPool {
     fn open() -> db::Status {
         let mut i = 0;
         while i < self.size {
+            // The pooled PgConn carries no credential of its own: the pool
+            // holds the one sealed credential and reveals it here, into the
+            // connection's `@secret` parameter, once per connection.
             let c = PgConn { host: self.host, port: self.port,
-                user: self.user, password: self.password, vault: self.vault,
+                user: self.user,
                 database: self.database, sslmode: self.sslmode,
                 tls_options: self.tls_options, channel_binding: self.channel_binding };
-            let st = c.open();
+            let st = if self.credential.ready() {
+                c.__open_with_secret(self.credential.reveal_text())
+            } else {
+                c.__open_trust()
+            };
             if !st.ok {
                 self.opened = (self.n > 0);
                 return db::Status { ok: self.n > 0, err: st.err };

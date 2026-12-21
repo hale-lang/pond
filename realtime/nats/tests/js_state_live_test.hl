@@ -162,7 +162,7 @@ fn main() {
     nats::js_consumer_create(
         c,
         stream,
-        nats::ConsumerSpec { durable: "w", ack_wait_ms: 30000 },
+        nats::ConsumerSpec { durable: "w", ack_wait: 30s },
     ) or discard;
     let c0 = nats::js_consumer_info(c, stream, "w") or nats::ConsumerInfo { };
     std::test::assert(
@@ -170,8 +170,8 @@ fn main() {
             && c0.delivered_consumer_seq == 0 && c0.last_active_ns == 0,
         "a fresh consumer: " + to_string(c0.num_pending) + " " + c.last_error,
     );
-    let m1 = nats::js_next(c, stream, "w", 2000) or nats::NatsMsg { };
-    let m2 = nats::js_next(c, stream, "w", 2000) or nats::NatsMsg { };
+    let m1 = nats::js_next(c, stream, "w", 2s) or nats::NatsMsg { };
+    let m2 = nats::js_next(c, stream, "w", 2s) or nats::NatsMsg { };
     nats::js_ack(c, m1) or discard;
     // a pull left open on an inbox this client subscribes and does not
     // read: counted as waiting

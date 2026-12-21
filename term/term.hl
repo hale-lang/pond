@@ -35,12 +35,14 @@ fn write_raw(s: String) -> Int {
     return std::io::stdout::write_bytes(s);
 }
 
-/// Read one byte from stdin, waiting up to timeout_ms.
+/// Read one byte from stdin, waiting up to the native `timeout`
+/// Duration (truncated to whole milliseconds at the syscall boundary —
+/// the stdlib primitive takes millisecond ticks).
 /// Returns 0..255 = byte, -1 = timeout, -2 = EOF / error.
 /// Pair with RawMode for unbuffered per-key reads; in cooked
 /// mode bytes arrive line-at-a-time.
-fn read_byte(timeout_ms: Int) -> Int {
-    return std::io::stdin::read_byte(timeout_ms);
+fn read_byte(timeout: Duration) -> Int {
+    return std::io::stdin::read_byte(timeout / 1ms);
 }
 
 // ---- RawMode — birth-acquires / dissolve-restores ----

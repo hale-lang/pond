@@ -7,6 +7,16 @@
 // Surface contract: pond/CONTRACTS.md § pond/agent/llm/. Field
 // shapes match the contract verbatim.
 
+// Response-size cap units (breaking cut, 0.55): a client's `max_body`
+// is a `ByteCount` in bytes, not a bare Int.
+unit B;
+unit KiB = 1024 B;
+unit MiB = 1048576 B;
+
+/// A byte count (`AnthropicClient.max_body` / `OpenAiClient.max_body`):
+/// `16MiB` is 16777216 B; divide by `1B` at a raw socket recv boundary.
+type ByteCount = quantity Int in B;
+
 /// One chat message in an LlmRequest. Local shape (no dependency on
 /// pond/agent/conversation::Message — that type also carries `ts`,
 /// which the vendors don't take). Roles are "user"/"assistant"/"system".

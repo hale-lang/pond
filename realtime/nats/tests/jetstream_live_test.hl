@@ -78,19 +78,19 @@ fn main() {
 
     // a durable consumer reads them in order and acks
     nats::js_consumer_create(c, stream, nats::ConsumerSpec { durable: "worker" }) or discard;
-    let m1 = nats::js_next(c, stream, "worker", 2000) or nats::NatsMsg { };
+    let m1 = nats::js_next(c, stream, "worker", 2s) or nats::NatsMsg { };
     std::test::assert(
         std::str::from_bytes(m1.data) == "first" && m1.subject == subj + ".one",
         "first message: " + c.last_error,
     );
     nats::js_ack(c, m1) or discard;
-    let m2 = nats::js_next(c, stream, "worker", 2000) or nats::NatsMsg { };
+    let m2 = nats::js_next(c, stream, "worker", 2s) or nats::NatsMsg { };
     std::test::assert(std::str::from_bytes(m2.data) == "second", "second message: " + c.last_error);
     nats::js_ack(c, m2) or discard;
     c.flush() or discard;
 
     // drained: the next pull says there is nothing, it does not hang
-    let empty = nats::js_next(c, stream, "worker", 300) or nats::NatsMsg { subject: "none" };
+    let empty = nats::js_next(c, stream, "worker", 300ms) or nats::NatsMsg { subject: "none" };
     std::test::assert(
         empty.subject == "none" && std::str::starts_with(c.last_error, "no_messages"),
         "nothing left: " + c.last_error,
@@ -103,7 +103,7 @@ fn main() {
         stream,
         nats::ConsumerSpec { durable: "audit", filter: subj + ".two" },
     ) or discard;
-    let t = nats::js_next(c, stream, "audit", 2000) or nats::NatsMsg { };
+    let t = nats::js_next(c, stream, "audit", 2s) or nats::NatsMsg { };
     std::test::assert(
         std::str::from_bytes(t.data) == "second",
         "a filtered consumer sees only its subject: " + std::str::from_bytes(t.data),
@@ -115,7 +115,7 @@ fn main() {
         stream,
         nats::ConsumerSpec { durable: "from2", deliver: "by_start_sequence", start_seq: 2 },
     ) or discard;
-    let s2 = nats::js_next(c, stream, "from2", 2000) or nats::NatsMsg { };
+    let s2 = nats::js_next(c, stream, "from2", 2s) or nats::NatsMsg { };
     std::test::assert(
         std::str::from_bytes(s2.data) == "second",
         "by_start_sequence starts at 2: " + c.last_error,
@@ -125,14 +125,14 @@ fn main() {
         stream,
         nats::ConsumerSpec { durable: "fresh", deliver: "new" },
     ) or discard;
-    let n0 = nats::js_next(c, stream, "fresh", 300) or nats::NatsMsg { subject: "none" };
+    let n0 = nats::js_next(c, stream, "fresh", 300ms) or nats::NatsMsg { subject: "none" };
     std::test::assert(n0.subject == "none", "a new-only consumer skips what is stored");
     let a3 = nats::js_publish(
         c,
         subj + ".three",
         std::bytes::from_string("third"),
     ) or nats::PubAck { };
-    let n1 = nats::js_next(c, stream, "fresh", 2000) or nats::NatsMsg { };
+    let n1 = nats::js_next(c, stream, "fresh", 2s) or nats::NatsMsg { };
     std::test::assert(
         std::str::from_bytes(n1.data) == "third",
         "and sees what arrives after: " + c.last_error,
@@ -143,7 +143,7 @@ fn main() {
     c.last_error = "";
     nats::js_consumer_create(c, stream, nats::ConsumerSpec { durable: "worker" }) or discard;
     std::test::assert(len(c.last_error) == 0, "re-created unchanged: " + c.last_error);
-    let still = nats::js_next(c, stream, "worker", 300) or nats::NatsMsg { subject: "none" };
+    let still = nats::js_next(c, stream, "worker", 300ms) or nats::NatsMsg { subject: "none" };
     std::test::assert(
         std::str::from_bytes(still.data) == "third",
         "and keeps its place: " + std::str::from_bytes(still.data),
@@ -155,7 +155,7 @@ fn main() {
         stream,
         nats::ConsumerSpec { durable: "last", deliver: "last" },
     ) or discard;
-    let l = nats::js_next(c, stream, "last", 2000) or nats::NatsMsg { };
+    let l = nats::js_next(c, stream, "last", 2s) or nats::NatsMsg { };
     std::test::assert(
         std::str::from_bytes(l.data) == "third",
         "last: " + std::str::from_bytes(l.data) + " " + c.last_error,
@@ -169,7 +169,7 @@ fn main() {
             start_time: "2020-01-01T00:00:00Z",
         },
     ) or discard;
-    let t0 = nats::js_next(c, stream, "since", 2000) or nats::NatsMsg { };
+    let t0 = nats::js_next(c, stream, "since", 2s) or nats::NatsMsg { };
     std::test::assert(
         std::str::from_bytes(t0.data) == "first",
         "by_start_time from before the stream: " + std::str::from_bytes(t0.data) + " "
@@ -180,22 +180,22 @@ fn main() {
     nats::js_consumer_create(
         c,
         stream,
-        nats::ConsumerSpec { durable: "slow", ack_wait_ms: 500 },
+        nats::ConsumerSpec { durable: "slow", ack_wait: 500ms },
     ) or discard;
-    let r1 = nats::js_next(c, stream, "slow", 2000) or nats::NatsMsg { };
+    let r1 = nats::js_next(c, stream, "slow", 2s) or nats::NatsMsg { };
     std::test::assert(
         std::str::from_bytes(r1.data) == "first",
         "slow consumer first: " + std::str::from_bytes(r1.data),
     );
-    let r2 = nats::js_next(c, stream, "slow", 2000) or nats::NatsMsg { };
+    let r2 = nats::js_next(c, stream, "slow", 2s) or nats::NatsMsg { };
     nats::js_ack(c, r2) or discard;
-    let r3 = nats::js_next(c, stream, "slow", 2000) or nats::NatsMsg { };
+    let r3 = nats::js_next(c, stream, "slow", 2s) or nats::NatsMsg { };
     nats::js_ack(c, r3) or discard;
     std::test::assert(
         std::str::from_bytes(r2.data) == "second" && std::str::from_bytes(r3.data) == "third",
         "then the rest, acked",
     );
-    let again = nats::js_next(c, stream, "slow", 3000) or nats::NatsMsg { };
+    let again = nats::js_next(c, stream, "slow", 3s) or nats::NatsMsg { };
     std::test::assert(
         std::str::from_bytes(again.data) == "first",
         "the unacked one comes again: " + std::str::from_bytes(again.data) + " " + c.last_error,
@@ -217,9 +217,9 @@ fn main() {
         std::str::contains(std::str::from_bytes(info.data), "\"max_ack_pending\":2"),
         "the consumer is created with it: " + c.last_error,
     );
-    let p1 = nats::js_next(c, stream, "capped", 2000) or nats::NatsMsg { };
-    let p2 = nats::js_next(c, stream, "capped", 2000) or nats::NatsMsg { };
-    let p3 = nats::js_next(c, stream, "capped", 500) or nats::NatsMsg { subject: "none" };
+    let p1 = nats::js_next(c, stream, "capped", 2s) or nats::NatsMsg { };
+    let p2 = nats::js_next(c, stream, "capped", 2s) or nats::NatsMsg { };
+    let p3 = nats::js_next(c, stream, "capped", 500ms) or nats::NatsMsg { subject: "none" };
     std::test::assert(
         std::str::from_bytes(p1.data) == "first" && std::str::from_bytes(p2.data) == "second",
         "the first two: " + c.last_error,
@@ -229,7 +229,7 @@ fn main() {
         "the third is held back while two are unacknowledged: " + std::str::from_bytes(p3.data),
     );
     nats::js_ack(c, p1) or discard;
-    let p4 = nats::js_next(c, stream, "capped", 2000) or nats::NatsMsg { };
+    let p4 = nats::js_next(c, stream, "capped", 2s) or nats::NatsMsg { };
     std::test::assert(
         std::str::from_bytes(p4.data) == "third",
         "and handed out once one is: " + std::str::from_bytes(p4.data) + " " + c.last_error,

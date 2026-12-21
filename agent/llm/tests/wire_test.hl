@@ -15,6 +15,37 @@ locus CredCheck {
     }
 }
 
+// A sealed client's params are readable only from inside its own
+// methods, so the client is probed by CALLING it from here: an unset
+// or unready credential fails `missing_api_key` before any dial, and a
+// ready credential clears that gate (the dial itself may still fail —
+// no live network in a test). The client value crosses in as a
+// parameter; `complete()` is a public method, so calling it is legal.
+locus ClientProbe {
+    params { err_kind: String = ""; }
+
+    fn __on_err(e: llm::LlmError) -> llm::LlmResponse {
+        self.err_kind = e.kind;
+        return llm::LlmResponse { };
+    }
+
+    fn anthropic_kind(c: llm::AnthropicClient) -> String {
+        let req = llm::LlmRequest { model: "probe" };
+        let resp = c.complete(req) or self.__on_err(err);
+        let k = self.err_kind;
+        if len(k) > 0 { return k; }
+        return req.model + ":" + resp.stop_reason;
+    }
+
+    fn openai_kind(c: llm::OpenAiClient) -> String {
+        let req = llm::LlmRequest { model: "probe" };
+        let resp = c.complete(req) or self.__on_err(err);
+        let k = self.err_kind;
+        if len(k) > 0 { return k; }
+        return req.model + ":" + resp.stop_reason;
+    }
+}
+
 fn main() {
     // ----- anthropic body: model / max_tokens / system / messages -----
     let req = llm::LlmRequest {
@@ -125,16 +156,24 @@ fn main() {
     std::test::assert_eq_int(orr.output_tokens, 3,
         "openai completion_tokens from usage");
 
-    // ----- sealed credential surface (additive, 2026-12-21) -------------
+    // ----- sealed credential surface (0.55 cut: credential is the ONLY
+    // key param; the bare api_key String is gone) -----------------------
     let unset_cred = std::secret::Credential { };
     std::test::assert(!unset_cred.ready(),
         "default Credential { } is not ready");
-    let ac = llm::AnthropicClient { api_key: "k-legacy" };
-    std::test::assert(!ac.credential.ready(),
-        "AnthropicClient without credential keeps api_key path");
-    let oc = llm::OpenAiClient { api_key: "k-legacy" };
-    std::test::assert(!oc.credential.ready(),
-        "OpenAiClient without credential keeps api_key path");
+    // A sealed locus's params are readable only from inside its own
+    // methods, so a client is probed by CALLING it: a client with no
+    // credential param set (there is no bare `api_key` String any more)
+    // fails `missing_api_key` before it dials anything.
+    let probe = ClientProbe { };
+    std::test::assert_eq_str(
+        probe.anthropic_kind(llm::AnthropicClient { }),
+        "missing_api_key",
+        "AnthropicClient with an unset credential fails missing_api_key");
+    std::test::assert_eq_str(
+        probe.openai_kind(llm::OpenAiClient { }),
+        "missing_api_key",
+        "OpenAiClient with an unset credential fails missing_api_key");
 
     // `hale test` isolates HALE_VAULT_DIR per test file, so vault-backed
     // Credentials resolve from a test-only vault entry (never hardcoded
@@ -149,18 +188,23 @@ fn main() {
         let checker = CredCheck { };
         std::test::assert(checker.reveals(set_cred, "sk-ant-sealed"),
             "Credential.reveal_text returns the vault entry");
+        // The sealed clients accept a vault-backed credential param —
+        // construction itself is the proof (no api_key field survives).
         let ac_sec = llm::AnthropicClient {
-            api_key: "k-legacy",
             credential: std::secret::Credential { vault: "llm-ant-test" }
         };
-        std::test::assert(ac_sec.credential.ready(),
-            "AnthropicClient accepts a vault-backed credential param");
         let oc_sec = llm::OpenAiClient {
-            api_key: "k-legacy",
             credential: std::secret::Credential { vault: "llm-open-test" }
         };
-        std::test::assert(oc_sec.credential.ready(),
-            "OpenAiClient accepts a vault-backed credential param");
+        // ... and a ready credential clears the missing_api_key gate:
+        // the probe's kind is never "missing_api_key" (the dial itself
+        // is allowed to fail — there is no live network here).
+        let av = probe.anthropic_kind(ac_sec);
+        std::test::assert(av != "missing_api_key",
+            "AnthropicClient with a ready credential clears missing_api_key");
+        let ov = probe.openai_kind(oc_sec);
+        std::test::assert(ov != "missing_api_key",
+            "OpenAiClient with a ready credential clears missing_api_key");
     }
 
     // ----- vendor error envelope ----------------------------------------

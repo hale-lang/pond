@@ -26,8 +26,8 @@ fn main() {
     std::test::assert_eq_int(s.spec_count, 0, "no specs recorded yet");
     std::test::assert_eq_int(s.children_seen, 0, "no children accepted yet");
     std::test::assert_eq_int(s.max_restarts, 3, "max_restarts defaults to 3");
-    std::test::assert_eq_int(s.window_seconds, 60,
-        "window_seconds defaults to 60");
+    std::test::assert_eq_int(s.window / 1s, 60,
+        "window defaults to 60s");
     std::test::assert_eq_str(s.lookup_restart("anything"), "permanent",
         "empty spec table falls back to permanent");
 

@@ -19,7 +19,7 @@
 // documented no-ops):
 //   - cwd:        std::process::* has no chdir hook; ignored.
 //   - env:        std::process::* inherits the parent env; ignored.
-//   - timeout_ms: std::process::* has no wall-clock cutoff; ignored.
+//   - timeout:    std::process::* has no wall-clock cutoff; ignored.
 // These map onto the contract surface without changing it so
 // callers wiring `or raise` / `or handler(err)` keep working.
 //
@@ -61,7 +61,7 @@ fn io_kind_to_spawn(io_kind: String) -> String {
 }
 
 /// spawn(opts) — run a child process to completion. The full
-/// `SpawnOpts` shape (cwd, env, stdin, timeout_ms) is plumbed
+/// `SpawnOpts` shape (cwd, env, stdin, timeout) is plumbed
 /// here; callers needing only the common shape reach for
 /// `run_cmd` below instead.
 ///
@@ -125,7 +125,7 @@ fn run_cmd(cmd: String, args: String) -> Output fallible(SpawnError) {
         cwd: "",
         env: "",
         stdin: std::bytes::from_string(""),
-        timeout_ms: 0,
+        timeout: 0s,
     };
     return spawn(opts) or raise;
 }

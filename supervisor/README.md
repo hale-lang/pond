@@ -39,7 +39,7 @@ locus Supervisor {
     params {
         strategy:       SupStrategy;
         max_restarts:   Int = 3;
-        window_seconds: Int = 60;
+        window:         Duration = 60s;
         // internal counters — restart_count, window_start (Duration),
         // has_window, children_seen, spec_count, spec_names, spec_restarts
     }
@@ -85,11 +85,13 @@ The per-child filter that runs BEFORE the strategy:
 
 ## Restart intensity gate
 
-`max_restarts` failures within `window_seconds` triggers
-`bubble(err)` regardless of strategy — the supervisor itself
-escalates rather than continue restarting. Defaults (3 in 60s)
-match Erlang OTP's traditional `MaxR` / `MaxT`. The gate uses
-`std::time::monotonic()` (process-local; not wall-clock).
+`max_restarts` failures within `window` (a native `Duration`; the
+default `60s`) triggers `bubble(err)` regardless of strategy — the
+supervisor itself escalates rather than continue restarting.
+Defaults (3 in 60s) match Erlang OTP's traditional `MaxR` / `MaxT`.
+The gate uses `std::time::monotonic()` (process-local; not
+wall-clock) and compares native Durations — no Int-nanosecond
+arithmetic.
 
 ## Worker — the supervised child
 
@@ -153,11 +155,9 @@ degradations — kept per the upstream "design choice, no action"
 note). Closed at HEAD 2026-06-12: `violate` lowers inside
 lifecycle bodies (the fail_now() workaround is gone), accept()
 stamps `c.birth_order` (cross-locus field writes from accept now
-lower), and the restart-window clock reads
-`std::time::monotonic_ns()` directly (the
-`pond/_util/duration_int` dependency is dropped — consumers no
-longer need to vendor it). Note: at HEAD `restart(c)` re-enters
-run() without re-running birth().
+lower), and the restart-window clock reads native
+`std::time::monotonic()` Duration directly. Note: at HEAD
+`restart(c)` re-enters run() without re-running birth().
 
 ## Building
 

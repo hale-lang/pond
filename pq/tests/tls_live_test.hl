@@ -4,20 +4,25 @@
 // a throwaway CA, a server certificate for localhost and client
 // certificates required (pg_hba `clientcert=verify-ca`), and sets the
 // POND_PG_TLS_* variables; unset, it says so on stderr and passes.
+//
+// The password is never a param: it reaches PgConn / PgPool as the sealed
+// `credential: std::secret::Credential`, from the vault `hale test` gives
+// this file (HALE_VAULT_DIR) — or the environment, for the one the script
+// hands over as POND_PG_TLS_PASSWORD.
 import ".." as pq;
 
 fn conn(
     port: Int,
-    password: String,
-    sslmode: String,
+    credential: std::secret::Credential,
+    sslmode: pq::SslMode,
     tls: std::io::tls::Options,
-    binding: String
+    binding: pq::ChannelBinding
 ) -> pq::PgConn {
     return pq::PgConn {
         host: "localhost",
         port: port,
         user: "postgres",
-        password: password,
+        credential: credential,
         database: "postgres",
         sslmode: sslmode,
         tls_options: tls,
@@ -40,9 +45,21 @@ fn main() {
         client_key: std::env::var("POND_PG_TLS_KEY"),
     };
 
+    // the vault `hale test` gives this file: the password the script
+    // handed over, and a wrong one, so both reach the server sealed
+    let vault_dir = std::secret::vault_local_dir();
+    std::io::fs::mkdir(vault_dir) or discard; // there already is fine
+    std::io::fs::write_file(vault_dir + "/pond-pq", password) or raise;
+    std::io::fs::write_file(vault_dir + "/pond-pq-wrong", password + "x") or raise;
+    let cred = std::secret::Credential { vault: "pond-pq" };
+    let wrong_cred = std::secret::Credential { vault: "pond-pq-wrong" };
+    // an entry the vault does not hold: the credential is not ready, so the
+    // connection is a trust attempt (the password it presents is empty)
+    let absent_cred = std::secret::Credential { vault: "pond-pq-absent" };
+
     // verify-full against the CA it was given, a client certificate
     // presented, TLS 1.3 negotiated with the default groups
-    let c = conn(port, password, "verify-full", mine, "disable");
+    let c = conn(port, cred, pq::SslMode::VerifyFull, mine, pq::ChannelBinding::Disable);
     let st = c.open();
     std::test::assert(st.ok, "verify-full with ca_file and a client certificate: " + st.err.detail);
     std::test::assert(c.tls, "over TLS");
@@ -54,7 +71,7 @@ fn main() {
     c.close();
 
     // the channel bound: SCRAM-SHA-256-PLUS, tls-server-end-point
-    let bound = conn(port, password, "verify-full", mine, "require");
+    let bound = conn(port, cred, pq::SslMode::VerifyFull, mine, pq::ChannelBinding::Require);
     let bst = bound.open();
     std::test::assert(
         bst.ok,
@@ -66,11 +83,11 @@ fn main() {
         "and is served: " + who.csv,
     );
     bound.close();
-    let preferring = conn(port, password, "require", mine, "prefer");
+    let preferring = conn(port, cred, pq::SslMode::Require, mine, pq::ChannelBinding::Prefer);
     std::test::assert(preferring.open().ok, "channel_binding=prefer binds it too");
     preferring.close();
     // a wrong password is refused bound as unbound
-    let wrong = conn(port, password + "x", "verify-full", mine, "require");
+    let wrong = conn(port, wrong_cred, pq::SslMode::VerifyFull, mine, pq::ChannelBinding::Require);
     let wst = wrong.open();
     std::test::assert(
         !wst.ok && wst.err.kind == "auth_failed",
@@ -78,18 +95,16 @@ fn main() {
     );
 
     // the password by its vault entry's name, in the vault `hale test`
-    // gives this file: no `password` here, bound and unbound; an entry the
-    // vault does not hold is refused, and `password` is not tried instead
-    let vault_dir = std::secret::vault_local_dir();
-    std::io::fs::mkdir(vault_dir) or discard; // there already is fine
-    std::io::fs::write_file(vault_dir + "/pond-pq", password) or raise;
+    // gives this file: no bare `password` param, bound and unbound; an entry
+    // the vault does not hold leaves the credential not ready, presented as
+    // a trust attempt (the empty password), which the server refuses.
     let vaulted = pq::PgConn {
         host: "localhost",
         port: port,
         user: "postgres",
-        vault: "pond-pq",
+        credential: std::secret::Credential { vault: "pond-pq" },
         database: "postgres",
-        sslmode: "verify-full",
+        sslmode: pq::SslMode::VerifyFull,
         tls_options: mine,
     };
     let vst = vaulted.open();
@@ -102,11 +117,11 @@ fn main() {
         host: "localhost",
         port: port,
         user: "postgres",
-        vault: "pond-pq",
+        credential: std::secret::Credential { vault: "pond-pq" },
         database: "postgres",
-        sslmode: "verify-full",
+        sslmode: pq::SslMode::VerifyFull,
         tls_options: mine,
-        channel_binding: "require",
+        channel_binding: pq::ChannelBinding::Require,
     };
     let vbst = vault_bound.open();
     std::test::assert(vbst.ok, "from the vault, bound: " + vbst.err.kind + " " + vbst.err.detail);
@@ -115,22 +130,21 @@ fn main() {
         host: "localhost",
         port: port,
         user: "postgres",
-        password: password,
-        vault: "pond-pq-absent",
+        credential: absent_cred,
         database: "postgres",
-        sslmode: "verify-full",
+        sslmode: pq::SslMode::VerifyFull,
         tls_options: mine,
     };
     let ast = absent.open();
     std::test::assert(
         !ast.ok && ast.err.kind == "auth_failed",
-        "an entry the vault lacks: auth_failed (" + ast.err.kind + ")",
+        "an entry the vault lacks presents no password: auth_failed (" + ast.err.kind + ")",
     );
 
     // a server that asks for no password (trust, for the role pond_trust)
-    // consults neither: a missing entry is let in as a wrong password is,
-    // and channel_binding=require is what refuses such a server
-    let admin = conn(port, password, "verify-full", mine, "disable");
+    // consults no credential: an unready one is let in as a wrong password
+    // is, and channel_binding=require is what refuses such a server
+    let admin = conn(port, cred, pq::SslMode::VerifyFull, mine, pq::ChannelBinding::Disable);
     std::test::assert(admin.open().ok, "to make the trusted role");
     let made = admin.exec("CREATE ROLE pond_trust LOGIN");
     std::test::assert(made.ok, "the trusted role: " + made.err.detail);
@@ -139,23 +153,23 @@ fn main() {
         host: "localhost",
         port: port,
         user: "pond_trust",
-        vault: "pond-pq-absent",
+        credential: std::secret::Credential { vault: "pond-pq-absent" },
         database: "postgres",
-        sslmode: "verify-full",
+        sslmode: pq::SslMode::VerifyFull,
         tls_options: mine,
     };
     let tst = trusted.open();
-    std::test::assert(tst.ok, "trust asks for no entry: " + tst.err.kind + " " + tst.err.detail);
+    std::test::assert(tst.ok, "trust asks for no password: " + tst.err.kind + " " + tst.err.detail);
     trusted.close();
     let demanding = pq::PgConn {
         host: "localhost",
         port: port,
         user: "pond_trust",
-        vault: "pond-pq-absent",
+        credential: std::secret::Credential { vault: "pond-pq-absent" },
         database: "postgres",
-        sslmode: "verify-full",
+        sslmode: pq::SslMode::VerifyFull,
         tls_options: mine,
-        channel_binding: "require",
+        channel_binding: pq::ChannelBinding::Require,
     };
     let dst = demanding.open();
     std::test::assert(!dst.ok, "channel_binding=require refuses trust (" + dst.err.kind + ")");
@@ -164,26 +178,26 @@ fn main() {
     // without TLS
     let bare = conn(
         port,
-        password,
-        "verify-full",
+        std::secret::Credential { vault: "pond-pq" },
+        pq::SslMode::VerifyFull,
         std::io::tls::Options { min_version: "1.2", ca_file: ca },
-        "disable",
+        pq::ChannelBinding::Disable,
     );
     let nst = bare.open();
     std::test::assert(!nst.ok, "no client certificate: refused (" + nst.err.kind + ")");
-    let unverified = conn(port, password, "verify-full",
+    let unverified = conn(port, cred, pq::SslMode::VerifyFull,
         std::io::tls::Options {
             min_version: "1.2",
             client_cert: mine.client_cert,
             client_key: mine.client_key,
         },
-        "disable");
+        pq::ChannelBinding::Disable);
     let ust = unverified.open();
     std::test::assert(
         !ust.ok && ust.err.kind == "tls",
         "a server the system store does not know: tls (" + ust.err.kind + ")",
     );
-    let plain = conn(port, password, "disable", mine, "require");
+    let plain = conn(port, cred, pq::SslMode::Disable, mine, pq::ChannelBinding::Require);
     let pst = plain.open();
     std::test::assert(
         !pst.ok && pst.err.kind == "config",
@@ -196,14 +210,14 @@ fn main() {
     // (the group handed over as a value: `hale build` refuses a literal
     // group the linked OpenSSL lacks, at codegen, and this test is to see
     // it refused at run time, by name)
-    let pqc = conn(port, password, "verify-full",
+    let pqc = conn(port, cred, pq::SslMode::VerifyFull,
         std::io::tls::Options {
             groups: pq_only_group(),
             ca_file: ca,
             client_cert: mine.client_cert,
             client_key: mine.client_key,
         },
-        "disable");
+        pq::ChannelBinding::Disable);
     let qst = pqc.open();
     if qst.ok {
         eprintln("tls_live_test: X25519MLKEM768 negotiated");
@@ -221,11 +235,11 @@ fn main() {
         host: "localhost",
         port: port,
         user: "postgres",
-        password: password,
+        credential: std::secret::Credential { vault: "pond-pq" },
         database: "postgres",
-        sslmode: "verify-full",
+        sslmode: pq::SslMode::VerifyFull,
         tls_options: mine,
-        channel_binding: "require",
+        channel_binding: pq::ChannelBinding::Require,
         size: 2,
     };
     let pst2 = pool.open();
@@ -240,9 +254,9 @@ fn main() {
         host: "localhost",
         port: port,
         user: "postgres",
-        vault: "pond-pq",
+        credential: std::secret::Credential { vault: "pond-pq" },
         database: "postgres",
-        sslmode: "verify-full",
+        sslmode: pq::SslMode::VerifyFull,
         tls_options: mine,
         size: 2,
     };

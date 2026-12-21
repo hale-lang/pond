@@ -18,9 +18,9 @@ via `std::io::fs::mktemp` (C9), is written via
 best-effort basis afterwards.
 
 `memory_limit_mb` is plumbed for forward compat but currently a
-documented no-op (no upstream rlimit hook). `timeout_ms` likewise
-isn't enforced because `std::process::run` has no wall-clock
-cutoff — see FRICTION.log for both.
+documented no-op (no upstream rlimit hook). `timeout` (a native
+`Duration`) likewise isn't enforced because `std::process::run`
+has no wall-clock cutoff — see FRICTION.log for both.
 
 ## Surface
 
@@ -35,7 +35,7 @@ to recover, `or discard` if unit.
 // Construct once, reuse across runs.
 let sb = sandbox::Sandbox {
     runtime:         "python3",
-    timeout_ms:      5000,
+    timeout:         5s,
     memory_limit_mb: 256,
 };
 
@@ -59,7 +59,7 @@ let r2 = sb.run_file("/srv/agent/scripts/probe.py") or raise;
 
 `SandboxError.kind` is one of:
 
-- `"timeout"`      — wall-clock `timeout_ms` elapsed; the runtime
+- `"timeout"`      — wall-clock `timeout` (Duration) elapsed; the runtime
                      was killed before completing (RESERVED — not
                      yet enforced, see FRICTION.log).
 - `"oom"`          — RESERVED for future use; surfaced once

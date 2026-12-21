@@ -35,16 +35,16 @@ locus Nats {
 locus Mirror {
     params {
         c: nats::NatsClient = nats::NatsClient { url: url_from_env(), name: "bridge-mirror" };
-        run_for_ms: Int = 3000;
+        run_for: Duration = 3s;
     }
-    // @unbounded: a demo loop, ended by run_for_ms.
+    // @unbounded: a demo loop, ended by run_for.
     @unbounded
     run() {
         if !self.c.open() { return; }
         let sid = self.c.sub_to("demo.bridge.tick", "") or 0;
         self.c.flush() or discard;
         let started = std::time::monotonic_ns();
-        while std::time::monotonic_ns() - started < self.run_for_ms * 1000000 {
+        while std::time::monotonic_ns() - started < self.run_for / 1ms * 1000000 {
             if self.c.read_msg(20ms) {
                 self.c.pub_msg("demo.bridge.echo", "", self.c.last.data) or discard;
             }
@@ -64,7 +64,7 @@ main locus Bridge {
             url: url_from_env(),
             name: "bridge",
             subjects: "demo.bridge.echo",
-            run_for_ms: 3000,
+            run_for: 3s,
         };
         mirror: Mirror = Mirror { };
         back: Int = 0;

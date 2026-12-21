@@ -8,12 +8,20 @@
 // per-call, not per-client.
 //
 // Public surface (per CONTRACTS.md):
-//   locus AnthropicClient {
-//       params { api_key, base_url, default_model }
+//   @sealed locus AnthropicClient {
+//       params { credential, base_url, default_model, max_body, tls_options }
 //       fn complete(req) -> LlmResponse fallible(LlmError);
 //       fn stream(req) -> ();
 //       bus { publish LlmChunk; publish LlmDone; }
 //   }
+//
+// Breaking cut (hale 0.55, 2026-12-21): the bare `api_key: String`
+// param and every non-secret free-fn path built around it are gone.
+// The locus is `@sealed` and its ONLY key input is
+// `credential: std::secret::Credential`; the key is revealed only
+// into the one wire send (spec/semantics.md § "@sealed and a
+// revealed secret"). `missing_api_key` is raised when the credential
+// is not ready — the revealed text itself is never branched on.
 //
 // Two-channel rule (spec/semantics.md, v0.8.1): user-declared
 // `fn` member methods MAY declare `fallible(E)`, so `complete`
@@ -40,29 +48,27 @@
 /// Anthropic HTTP client: `complete()` for a one-shot completion and
 /// `stream()` for SSE deltas published on the `agent.llm.chunk` /
 /// `agent.llm.done` subjects. No per-client mutable state; each call
-/// dials its own connection.
-locus AnthropicClient {
+/// dials its own connection. Sealed: the API key lives only in
+/// `credential` and is revealed straight into the wire send.
+@sealed locus AnthropicClient {
     params {
-        /// Anthropic API key for the `x-api-key` header; used when
-        /// `credential` is unset. Empty fails with `missing_api_key`.
-        api_key: String = "";
         /// Base URL of the Anthropic API (http or https).
         base_url: String = "https://api.anthropic.com";
         /// Model used when `req.model` is empty.
         default_model: String = "claude-opus-4-7";
-        /// Response-size cap in bytes (default 16 MiB).
-        max_body: Int = 16777216;
+        /// Response-size cap (default 16MiB = 16777216 B); divided by
+        /// `1B` at the raw socket recv boundary.
+        max_body: ByteCount = 16MiB;
         /// The TLS an https base_url is dialed with (std::io::tls::Options):
         /// key-exchange groups (hybrid post-quantum first where the linked
         /// OpenSSL has them), minimum version, the CA to verify the server
         /// against instead of the system's, a client certificate and key,
         /// ALPN. TLS 1.2 at least, as before (`llm_default_tls`).
         tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
-        /// Additive (2026-12-21): a sealed std::secret::Credential. When
-        /// `ready()` it replaces `api_key` for the `x-api-key` header —
-        /// the key is revealed only into the one wire send and never
-        /// reaches this locus's code. Unset (`Credential { }`), `api_key`
-        /// is used as before.
+        /// The Anthropic API key for the `x-api-key` header, sealed:
+        /// never read into a String here, revealed only into the one
+        /// wire send. Not `ready()` fails `complete` with
+        /// `missing_api_key`.
         credential: std::secret::Credential = std::secret::Credential { };
     }
     bus {
@@ -82,17 +88,15 @@ locus AnthropicClient {
         if len(req.model) == 0 {
             req.model = self.default_model;
         }
-        if self.credential.ready() {
-            return __anthropic_complete_secret(
-                self.credential.reveal_text(),
-                self.base_url,
-                req,
-                self.max_body,
-                self.tls_options
-            ) or raise;
+        if !self.credential.ready() {
+            fail LlmError {
+                kind: "missing_api_key",
+                status: 0,
+                detail: "AnthropicClient: credential is not ready"
+            };
         }
-        return anthropic_complete_with(
-            self.api_key,
+        return __anthropic_complete(
+            self.credential.reveal_text(),
             self.base_url,
             req,
             self.max_body,
@@ -119,7 +123,7 @@ locus AnthropicClient {
         // begins with, so the branch below can distinguish a
         // failed stream from a valid (possibly empty) one.
         let body = if self.credential.ready() {
-            __anthropic_fetch_sse_secret(
+            __anthropic_fetch_sse(
                 self.credential.reveal_text(),
                 self.base_url,
                 req,
@@ -127,17 +131,12 @@ locus AnthropicClient {
                 self.tls_options
             ) or "__SSE_FAIL"
         } else {
-            __anthropic_fetch_sse(
-                self.api_key,
-                self.base_url,
-                req,
-                self.max_body,
-                self.tls_options
-            ) or "__SSE_FAIL"
+            "__SSE_FAIL"
         };
         if body == "__SSE_FAIL" {
-            // Connect/HTTP/vendor failure — publish a sentinel
-            // LlmDone so subscribers learn the stream finished.
+            // Connect/HTTP/vendor failure (or an unset credential) —
+            // publish a sentinel LlmDone so subscribers learn the
+            // stream finished.
             "agent.llm.done" <- LlmDoneMsg { payload: LlmResponse { } };
         } else {
             // Walk the SSE body inline (bus publish must be
@@ -176,33 +175,12 @@ locus AnthropicClient {
 
 // ===== free fn surface — the fallible kernel ==========================
 //
-// `anthropic_complete` is the fallible free-fn entry point.
-// AnthropicClient's complete() method wraps it; consumers who
-// want the value-channel error path directly can call it.
-
-// HTTP/1.1 boilerplate shared between complete + stream.
-// Returns the assembled wire-format request bytes for an
-// already-parsed Url. Streams are differentiated by the
-// `stream` flag inside the JSON body (we pass it through to
-// __build_anthropic_body) plus an `Accept: text/event-stream`
-// header.
-//
-// Split in two around the `x-api-key` line (2026-12-21) so the sealed
-// credential path can put the revealed key into the wire with no
-// intermediate let-bound String: __anthropic_http_pre is everything
-// before the key, __anthropic_http_post everything after it.
-fn __anthropic_build_http(
-    api_key: String,
-    host: String,
-    port: Int,
-    path: String,
-    body_json: String,
-    streaming: Bool
-) -> String {
-    let pre = __anthropic_http_pre(host, port, path, len(body_json));
-    let post = __anthropic_http_post(body_json, streaming);
-    return pre + "x-api-key: " + api_key + "\r\n" + post;
-}
+// `__anthropic_complete` is the ONE fallible kernel; the sealed
+// AnthropicClient.complete() method reveals its credential straight
+// into it. The wire is assembled in two halves around the
+// `x-api-key` line (__anthropic_http_pre / __anthropic_http_post) so
+// the revealed key goes into the one statement that sends it, with no
+// intermediate let-bound String.
 
 fn __anthropic_http_pre(
     host: String,
@@ -305,19 +283,6 @@ type __LlmStream {
     handle: Int = -1; // TLS-mode handle (from std::io::tls::connect_with)
 }
 
-fn __stream_send(s: __LlmStream, wire: String) -> Int {
-    if s.kind == 1 {
-        return std::io::tls::send_bytes(s.handle, std::bytes::from_string(wire));
-    }
-    let tcp = std::io::tcp::Stream { conn_fd: s.fd };
-    // hale#210 surface: a send failure is deliberately swallowed —
-    // it surfaces downstream as the length-0 recv in __drain_stream,
-    // matching the TLS path's negative sentinel (every caller
-    // discards this return).
-    tcp.send(wire) or discard;
-    return 0;
-}
-
 // `__stream_send` for a wire carrying a revealed credential: the X-API-Key
 // header value comes from a sealed Credential (spec/semantics.md § "@sealed
 // and a revealed secret"). One statement per hop — the revealed String goes
@@ -387,12 +352,11 @@ fn llm_default_tls() -> std::io::tls::Options {
 // becomes an LlmError on failure. Routes by scheme — `https`
 // picks TLS (mode 1), anything else picks plain TCP (mode 0).
 //
-// Reason for the separate helper: `or fail FooError { ... }`
-// is not a valid disposition (see spec/semantics.md § `or`
-// disposition); the only legal `or` fallbacks are `or raise`,
-// `or <value>`, or `or handler(err)`. We use the `or <value>`
-// form + re-fail inside the outer fn body based on a
-// sentinel.
+// Reason for the separate helper: `or fail FooError { ... }` is not a
+// valid disposition (see spec/semantics.md § `or` disposition); the only
+// legal `or` fallbacks are `or raise`, `or <value>`, or `or handler(err)`.
+// We use the `or <value>` form + re-fail inside the outer fn body based on
+// a sentinel.
 fn __connect_or_llm_err(
     scheme: String,
     host: String,
@@ -483,72 +447,16 @@ fn __parse_base_url(s: String) -> __ParsedUrl fallible(LlmError) {
     return __ParsedUrl { scheme: scheme, host: host, port: port, path: path };
 }
 
-/// Non-streaming completion against the Anthropic API, dialed with
-/// `llm_default_tls()`. Fallible free-fn entry point; same surface for
-/// callers that want the value-channel error path directly.
-fn anthropic_complete(
-    api_key: String,
-    base_url: String,
-    req: LlmRequest,
-    max_body: Int
-) -> LlmResponse fallible(LlmError) {
-    return anthropic_complete_with(api_key, base_url, req, max_body, llm_default_tls()) or raise;
-}
-
-/// `anthropic_complete`, its https dial made with `tls` (std::io::tls::Options).
-fn anthropic_complete_with(
-    api_key: String,
-    base_url: String,
-    req: LlmRequest,
-    max_body: Int,
-    tls: std::io::tls::Options
-) -> LlmResponse fallible(LlmError) {
-    if len(api_key) == 0 {
-        fail LlmError {
-            kind: "missing_api_key",
-            status: 0,
-            detail: "AnthropicClient: api_key must be non-empty"
-        };
-    }
-    let u = __parse_base_url(base_url) or raise;
-    let s = __connect_or_llm_err(u.scheme, u.host, u.port, tls) or raise;
-
-    let body_json = __build_anthropic_body(req, false);
-    let wire = __anthropic_build_http(
-        api_key, u.host, u.port, "/v1/messages", body_json, false
-    );
-    let _ = __stream_send(s, wire);
-
-    let raw = __drain_stream(s, max_body);
-    let _close = __stream_close(s);
-    let split = __split_http(raw);
-    if split.status <= 0 {
-        fail LlmError {
-            kind: "http",
-            status: 0,
-            detail: "unparseable response"
-        };
-    }
-    if split.status >= 400 {
-        let detail = __extract_error_detail(split.body);
-        fail LlmError {
-            kind: "vendor_error",
-            status: split.status,
-            detail: detail
-        };
-    }
-    return __parse_anthropic_response(split.body);
-}
-
-// `anthropic_complete_with`, with the key carried as a sealed credential:
-// `api_key` arrives revealed from a `std::secret::Credential` and is put on
-// the wire in the one statement that sends it. No `len(api_key)` check —
-// branching on a secret is forbidden; the caller checked `credential.ready()`.
-fn __anthropic_complete_secret(
+// `__anthropic_complete` — the ONE non-streaming kernel. `api_key`
+// arrives revealed from a `std::secret::Credential` and is put on the
+// wire in the one statement that sends it. No `len(api_key)` check —
+// branching on a secret is forbidden; the caller checked
+// `credential.ready()`.
+fn __anthropic_complete(
     @secret api_key: String,
     base_url: String,
     req: LlmRequest,
-    max_body: Int,
+    max_body: ByteCount,
     tls: std::io::tls::Options
 ) -> LlmResponse fallible(LlmError) {
     let u = __parse_base_url(base_url) or raise;
@@ -559,7 +467,7 @@ fn __anthropic_complete_secret(
     let post = __anthropic_http_post(body_json, false);
     let _ = __stream_send_secret(s, pre + "x-api-key: " + api_key + "\r\n" + post);
 
-    let raw = __drain_stream(s, max_body);
+    let raw = __drain_stream(s, max_body / 1B);
     let _close = __stream_close(s);
     let split = __split_http(raw);
     if split.status <= 0 {
@@ -580,12 +488,14 @@ fn __anthropic_complete_secret(
     return __parse_anthropic_response(split.body);
 }
 
-// __anthropic_fetch_sse — fallible streaming-kernel HALF #1.
+// __anthropic_fetch_sse — the ONE streaming-kernel HALF #1.
 // Connects, sends the streaming request, drains the response
 // (with `stream: true` body + Accept: text/event-stream), and
 // returns the raw SSE body as a String. The locus method
 // then walks the lines + publishes chunks/done inline (see
-// the implementation note on `AnthropicClient.stream`).
+// the implementation note on `AnthropicClient.stream`). The key
+// arrives revealed from the sealed credential and goes into the one
+// wire send.
 //
 // FRICTION ("eager-buffering deviation"): a real low-latency
 // streaming impl would feed each recv_bytes chunk into the
@@ -595,56 +505,10 @@ fn __anthropic_complete_secret(
 // fine; long generations sit behind one large blocking
 // drain. Logged in FRICTION.log.
 fn __anthropic_fetch_sse(
-    api_key: String,
-    base_url: String,
-    req: LlmRequest,
-    max_body: Int,
-    tls: std::io::tls::Options
-) -> String fallible(LlmError) {
-    if len(api_key) == 0 {
-        fail LlmError {
-            kind: "missing_api_key",
-            status: 0,
-            detail: "AnthropicClient: api_key must be non-empty"
-        };
-    }
-    let u = __parse_base_url(base_url) or raise;
-    let s = __connect_or_llm_err(u.scheme, u.host, u.port, tls) or raise;
-
-    let body_json = __build_anthropic_body(req, true);
-    let wire = __anthropic_build_http(
-        api_key, u.host, u.port, "/v1/messages", body_json, true
-    );
-    let _ = __stream_send(s, wire);
-
-    let raw = __drain_stream(s, max_body);
-    let _close = __stream_close(s);
-    let split = __split_http(raw);
-    if split.status <= 0 {
-        fail LlmError {
-            kind: "http",
-            status: 0,
-            detail: "unparseable response"
-        };
-    }
-    if split.status >= 400 {
-        let detail = __extract_error_detail(split.body);
-        fail LlmError {
-            kind: "vendor_error",
-            status: split.status,
-            detail: detail
-        };
-    }
-    return split.body;
-}
-
-// `__anthropic_fetch_sse`, with the key carried as a sealed credential
-// (revealed into the one wire send; no `len(api_key)` check).
-fn __anthropic_fetch_sse_secret(
     @secret api_key: String,
     base_url: String,
     req: LlmRequest,
-    max_body: Int,
+    max_body: ByteCount,
     tls: std::io::tls::Options
 ) -> String fallible(LlmError) {
     let u = __parse_base_url(base_url) or raise;
@@ -655,7 +519,7 @@ fn __anthropic_fetch_sse_secret(
     let post = __anthropic_http_post(body_json, true);
     let _ = __stream_send_secret(s, pre + "x-api-key: " + api_key + "\r\n" + post);
 
-    let raw = __drain_stream(s, max_body);
+    let raw = __drain_stream(s, max_body / 1B);
     let _close = __stream_close(s);
     let split = __split_http(raw);
     if split.status <= 0 {

@@ -93,7 +93,7 @@ fn stream_config_body(spec: StreamSpec) -> String {
         b.string_field("retention", spec.retention);
     }
     b.string_field("storage", if len(spec.storage) > 0 { spec.storage } else { "file" });
-    if spec.max_age_ms > 0 { b.int_field("max_age", spec.max_age_ms * 1000000); }
+    if spec.max_age > 0ns { b.int_field("max_age", spec.max_age / 1ms * 1000000); }
     if spec.max_msgs > 0 { b.int_field("max_msgs", spec.max_msgs); }
     if spec.max_bytes > 0 { b.int_field("max_bytes", spec.max_bytes); }
     if spec.max_msgs_per_subject > 0 {
@@ -101,8 +101,8 @@ fn stream_config_body(spec: StreamSpec) -> String {
     }
     if len(spec.discard) > 0 && spec.discard != "old" { b.string_field("discard", spec.discard); }
     if spec.discard_new_per_subject { b.bool_field("discard_new_per_subject", true); }
-    if spec.duplicate_window_ms > 0 {
-        b.int_field("duplicate_window", spec.duplicate_window_ms * 1000000);
+    if spec.duplicate_window > 0ns {
+        b.int_field("duplicate_window", spec.duplicate_window / 1ms * 1000000);
     }
     if spec.allow_msg_ttl { b.bool_field("allow_msg_ttl", true); }
     b.end_object();
@@ -142,7 +142,7 @@ fn consumer_create_body(stream: String, spec: ConsumerSpec) -> String {
     if deliver == "by_start_sequence" { b.int_field("opt_start_seq", spec.start_seq); }
     if deliver == "by_start_time" { b.string_field("opt_start_time", spec.start_time); }
     if len(spec.filter) > 0 { b.string_field("filter_subject", spec.filter); }
-    if spec.ack_wait_ms > 0 { b.int_field("ack_wait", spec.ack_wait_ms * 1000000); }
+    if spec.ack_wait > 0ns { b.int_field("ack_wait", spec.ack_wait / 1ms * 1000000); }
     if spec.max_ack_pending > 0 { b.int_field("max_ack_pending", spec.max_ack_pending); }
     if spec.max_deliver > 0 { b.int_field("max_deliver", spec.max_deliver); }
     b.end_object();
@@ -199,20 +199,20 @@ fn js_publish_headers(
 }
 
 /// The next message for pull consumer `consumer` on `stream`, waiting
-/// up to `wait_ms` for one to arrive. Fails with kind "no_messages"
+/// up to `wait` for one to arrive. Fails with kind "no_messages"
 /// when none did; the message stays unacknowledged until `js_ack`, and
 /// comes again after the consumer's ack wait if it never is.
 fn js_next(
     c: NatsClient,
     stream: String,
     consumer: String,
-    wait_ms: Int
+    wait: Duration
 ) -> NatsMsg fallible(NatsError) {
-    let body = "{\"batch\":1,\"expires\":" + to_string(wait_ms * 1000000) + "}";
+    let body = "{\"batch\":1,\"expires\":" + to_string(wait / 1ms * 1000000) + "}";
     let msg = c.request(
         "$JS.API.CONSUMER.MSG.NEXT." + stream + "." + consumer,
         std::bytes::from_string(body),
-        (wait_ms + 1000) * 1ms,
+        wait + 1s,
     ) or raise;
     let status = header_status(msg.headers);
     if std::str::starts_with(status, "404") || std::str::starts_with(status, "408") {

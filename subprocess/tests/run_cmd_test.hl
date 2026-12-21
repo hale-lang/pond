@@ -41,7 +41,7 @@ fn main() {
         cwd: "",
         env: "",
         stdin: std::bytes::from_string(""),
-        timeout_ms: 0,
+        timeout: 0s,
     };
     let out2 = sub::spawn(opts) or err_out(err);
     std::test::assert_eq_int(out2.status.code, 0, "spawn exits 0");

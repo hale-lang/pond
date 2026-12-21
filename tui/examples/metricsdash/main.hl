@@ -3,10 +3,10 @@
 // Scrapes a Prometheus text-exposition source on an interval
 // and renders every series as a row: name, current value,
 // rate (counters, per second), and a sparkline of recent
-// samples. Works against any /metrics endpoint — pond/metrics'
-// Registry.render() output, a node_exporter, anything speaking
-// the text format — or a file (re-read each interval; handy
-// for `watch curl -o`-style pipelines and for tests).
+// samples. Works against any /metrics endpoint — a node_exporter,
+// any Prometheus text-exposition producer — or a file (re-read
+// each interval; handy for `watch curl -o`-style pipelines and
+// for tests).
 //
 //   metricsdash <http://host:port/metrics | file> [max_frames]
 //
@@ -17,11 +17,9 @@
 //   ↑/↓ wheel  scroll          pgup/pgdn page
 //   g/home G/end               top / bottom
 //
-// Composes three pond layers: tui (Program/Screen/TextInput),
-// http/client (URL sources — an end app may import both; the
-// old G34 lib-from-lib break closed upstream 2026-06-11), and
-// the std::term primitives
-// underneath. HTTP scrapes are synchronous on the frame loop —
+// Composes two layers: tui (Program/Screen/TextInput) and the
+// stdlib client (`std::http::get` for URL sources, `std::term`
+// primitives underneath). HTTP scrapes are synchronous on the frame loop —
 // a slow remote stalls a frame; fine for the localhost /
 // LAN-scrape shape this tool is for.
 //
@@ -39,7 +37,6 @@
 //   ./tui/examples/metricsdash/metricsdash http://127.0.0.1:9100/metrics
 
 import "../.." as tui;
-import "../../../http/client" as http;
 
 // ---- Storage ----
 
@@ -127,7 +124,7 @@ locus Dash {
     fn fetch() -> String {
         if std::str::index_of(self.source, "http://") == 0
             || std::str::index_of(self.source, "https://") == 0 {
-                let resp = http::get(self.source) or self.http_err(err);
+                let resp = std::http::get(self.source) or self.http_err(err);
                 if resp.status == 0 { return ""; } // http_err path
                 if resp.status != 200 {
                     self.last_err = "http " + to_string(resp.status);
@@ -142,10 +139,10 @@ locus Dash {
         return content;
     }
 
-    fn http_err(e: http::HttpError) -> http::Response {
+    fn http_err(e: std::http::HttpError) -> std::http::ClientResponse {
         self.last_err = e.kind;
-        return http::Response {
-            status: 0, body: std::bytes::from_string("")
+        return std::http::ClientResponse {
+            status: 0, headers: "", body: std::bytes::from_string("")
         };
     }
 

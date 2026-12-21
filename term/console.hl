@@ -2,9 +2,9 @@
 //
 // The drop-in upgrade for a program's *own* stdout output —
 // the lane std::log doesn't cover. (For log events, that's
-// pond/logfmt's ConsoleSink; the two compose: ConsoleSink
-// renders what Loggers publish, Console renders what your app
-// says.) One instance per app, constructed once; every method
+// std::log::ConsoleSink; the two compose: ConsoleSink renders
+// what Loggers publish, Console renders what your app says.)
+// One instance per app, constructed once; every method
 // degrades to clean plain text when piped / NO_COLOR'd, so
 // call sites never branch on capability.
 //

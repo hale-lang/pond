@@ -3,8 +3,8 @@
 // answered, no PING after it). Without a deadline the conn would write
 // into that connection forever and the newest value would never reach a
 // server again. With one, the conn closes the connection
-// `latest_confirm_ms` after an unconfirmed write, and dials again after
-// a wait that doubles from 1 s up to `latest_backoff_max_ms`: here 1 s,
+// `latest_confirm` after an unconfirmed write, and dials again after
+// a wait that doubles from 1 s up to `latest_backoff_max`: here 1 s,
 // then 2 s, then 2 s again (the cap). Once the server answers again, the
 // newest value of each subject arrives, and none it replaced. A
 // confirmed write resets the wait: going silent a second time, the
@@ -161,7 +161,7 @@ main locus App {
         std::test::assert(r1 >= 1980 && r1 < 2800, "the next twice that: " + to_string(r1) + " ms");
         std::test::assert(
             r2 >= 1980 && r2 < 2800,
-            "and no longer than latest_backoff_max_ms: " + to_string(r2) + " ms",
+            "and no longer than latest_backoff_max: " + to_string(r2) + " ms",
         );
         std::test::assert(self.a == 1 && self.b == 0, "nothing reached the silent server");
         std::test::assert(!self.failed, "a silent server collapses nothing: " + self.why);
@@ -207,15 +207,15 @@ fn main() {
     let url = "nats://127.0.0.1:" + to_string(std::io::tcp::__local_port(fd));
     App {
         fd: fd,
-        server: lb::LoopServer { fd: fd, run_for_ms: 25000 },
-        watch: lb::LoopWatch { fd: fd, after_ms: 25000 },
+        server: lb::LoopServer { fd: fd, run_for: 25s },
+        watch: lb::LoopWatch { fd: fd, after: 25s },
         conn: nats::NatsConn {
             url: url,
             subject_prefix: "lv.",
             timeout: 1s,
-            latest_confirm_ms: 300,
-            latest_backoff_max_ms: 2000,
-            run_for_ms: 22000,
+            latest_confirm: 300ms,
+            latest_backoff_max: 2s,
+            run_for: 22s,
         },
     };
 }

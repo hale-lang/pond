@@ -18,7 +18,7 @@ locus Dashboard {
         spin: tui::Spinner = tui::Spinner { };
         bar: tui::ProgressBar = tui::ProgressBar { };
         tasks: tui::List = tui::List {
-            items: "vendor pond into the app\nwire ConsoleSink\nenable raw mode\nparse escape sequences\ndiff the cell grids\nship the dashboard\ncelebrate"
+            items: "vendor pond into the app\nwire std::log::ConsoleSink\nenable raw mode\nparse escape sequences\ndiff the cell grids\nship the dashboard\ncelebrate"
         };
         tick_n: Int = 0;
     }

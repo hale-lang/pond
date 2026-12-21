@@ -14,6 +14,63 @@ choose their own aliases per F.25.
 
 ---
 
+## 2026-12-21 status note — Breaking Hale 0.55 Modernization Cut: 26 active libs, sealed-only secrets, native Duration
+
+- **This cut BREAKS the surface below; the surface sections have been
+  rewritten to match the as-built tree.** Anything a consumer pinned to
+  the pre-cut tree used, and how it reads now:
+  - **Seven superseded libraries are DELETED** — `_util/intfloat`,
+    `_util/duration_int`, `_util/decimal_float`, `http/client`,
+    `router`, `metrics`, `crypto`. The catalogue is **26 active
+    libraries** (was 33). Their replacements are stdlib:
+    `std::math` for the Int/Float/Decimal bridges, native `Duration` /
+    `std::time` for `duration_int`, `std::http` for `http/client`,
+    `std::http::Router` for `router`, `std::metrics` for `metrics`,
+    `std::crypto` / `std::hex` / `std::os::getrandom` for `crypto`.
+  - **`logfmt` is trimmed to `OtlpSink` only.** `FileSink` and
+    `ConsoleSink` are deleted (`std::log::FileSink` /
+    `std::log::ConsoleSink` own them); `logfmt` is one locus now.
+  - **Legacy unsealed secret params are DELETED, not shadowed.**
+    - `agent/llm`: `api_key: String` is gone on both clients;
+      `credential: std::secret::Credential` is the only credential
+      surface and `max_body: ByteCount` caps the response body.
+    - `sessions`: `SessionStore` is `@sealed`; `secret: Bytes` and
+      `ttl_seconds: Int` are gone, leaving `signer:
+      std::secret::Signer` and `ttl: Duration`, with the `std::time`
+      `Time` clock inside.
+    - `realtime/nats`: the `token` / `pass` string params are gone;
+      `credential: std::secret::Credential` is the only credential
+      surface, and every timer is a native `Duration`.
+    - `pq`: `password: String` and `vault: String` are gone on BOTH
+      `PgConn` and `PgPool`; `credential: std::secret::Credential` is
+      the only credential surface (revealed only into the SCRAM
+      exchange, in one statement, through the `@secret` parameter), and
+      `sslmode` / `channel_binding` are the enums `SslMode`
+      (`Disable`, `Prefer` default, `Require`, `VerifyFull`) and
+      `ChannelBinding` (`Disable` default, `Prefer`, `Require`), whose
+      wire strings come from `SslMode::parse` / `::name` and
+      `ChannelBinding::parse` / `::name`.
+  - **Bare-`Int` durations are migrated to native `Duration`** across
+    `supervisor` (`window`), `subprocess` (`timeout`), `agent/sandbox`
+    (`timeout`), `term` (`read_byte`), `tui` (`next_event`) and
+    `tracing` (`Span.start` / `end`).
+- **Verification on hale 0.55.0 after the cut:** `hale fmt --check .`
+  clean; 26 active libraries; `hale check --workspace .` reports 214
+  programs (76 seeds + 138 test programs, of which the 16
+  `units/tests/rejections` fixtures refuse as intended); 138/138
+  `hale test .` tests pass; 33/33 examples build; 16/16 rejection
+  fixtures refuse; `hale verify` passes **25 of 26** libraries with 0
+  findings. The only remaining finding repo-wide is the upstream
+  compiler-pinned `pq::salted_password` `@secret` deferral
+  (`PQ_DEFERRED` — allowed by name until `pq`'s SCRAM derivation is
+  rewritten; its function bodies are compiler-pinned and left
+  unedited) — 0 errors, 0 other findings.
+- **Not changed:** `db`, `sqlite`, `jobs`, `migrations`, `websocket`,
+  `units`, `math/{matrix,stats}`, `ml/neural`, `agent/{tools,
+  conversation,embeddings}`, and `_util/{kvpack,rowbuf}` keep the
+  surfaces recorded below except where the Duration migration touched
+  a param (named above).
+
 ## 2026-12-21 status note — hale 0.55.0 re-baseline, additive secrets, 32/33 verify, /// docs
 
 - **Zero breaking public surface changes.** Every field, param and
@@ -825,38 +882,10 @@ tier libs (verified with a real two-hop qualified-literal probe).
 Remaining local helper copies in tier libs are opportunistic
 cleanup, tracked per-lib in FRICTION.log.
 
-### `pond/_util/intfloat/` — alias `intf`
-
-```hale
-locus IntFloat {
-    params { }
-    fn to_float(n: Int) -> Float;       // ASCII roundtrip
-    fn from_float(f: Float) -> Int;     // truncate toward zero
-}
-```
-
-### `pond/_util/decimal_float/` — alias `decf`
-
-```hale
-locus DecimalFloat {
-    params { }
-    fn to_float(d: Decimal) -> Float;     // ASCII roundtrip
-    fn from_float(f: Float) -> Decimal;   // coarse 0.001-step staircase
-    fn abs(d: Decimal) -> Decimal;
-}
-```
-
-### `pond/_util/duration_int/` — alias `durint`
-
-```hale
-locus DurationInt {
-    params { }
-    fn to_ns(d: Duration) -> Int;         // strip "ns" + parse
-    fn to_seconds(d: Duration) -> Int;
-    fn now_ns() -> Int;                   // monotonic clock
-    fn now_seconds() -> Int;
-}
-```
+> **Deleted in the 2026-12-21 Breaking 0.55 Modernization Cut:**
+> `_util/intfloat`, `_util/decimal_float` and `_util/duration_int`.
+> `std::math`, native `Decimal`/`Float` ops and native `Duration` /
+> `std::time` cover them. Two `_util` libs remain: `kvpack`, `rowbuf`.
 
 ### `pond/_util/kvpack/` — alias `kv`
 
@@ -885,50 +914,19 @@ locus RowBuf {
 
 ## Tier 0 — Infrastructure
 
-### `pond/http/client/` — alias `http`
-
-```hale
-type Url      { scheme: String; host: String; port: Int; path: String; }
-type Request  { method: String; url: Url; headers: String; body: Bytes; }
-type Response { status: Int; headers: String; body: Bytes; }
-type HttpError { kind: String; status: Int; detail: String; }
-
-fn parse_url(s: String) -> Url fallible(HttpError);
-fn get(url: String) -> Response fallible(HttpError);
-fn post(url: String, body: Bytes, content_type: String) -> Response fallible(HttpError);
-fn request(req: Request) -> Response fallible(HttpError);
-fn default_tls() -> std::io::tls::Options;   // what the free fns dial https with (2026-12-06)
-
-locus Client {                          // pooled-connection client
-    params { user_agent: String = "pond/http 0.1"; timeout_ms: Int = 30000;
-             max_retries: Int = 3;
-             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
-    fn get(url: String) -> Response fallible(HttpError);
-    fn post(url: String, body: Bytes, content_type: String) -> Response fallible(HttpError);
-    fn request(req: Request) -> Response fallible(HttpError);
-}
-```
-
-### `pond/crypto/` — alias `crypto`
-
-```hale
-fn hmac_sha256(key: Bytes, message: Bytes) -> Bytes;
-fn sha256(input: Bytes) -> Bytes;
-fn hmac_sha512(key: Bytes, message: Bytes) -> Bytes;  // 2026-07-04 —
-fn sha512(input: Bytes) -> Bytes;                     //  additive, over std::crypto
-fn random_bytes(n: Int) -> Bytes;       // CSPRNG via getrandom(2)
-fn constant_time_eq(a: Bytes, b: Bytes) -> Bool;
-fn hex_encode(b: Bytes) -> String;
-fn hex_decode(s: String) -> Bytes fallible(HexError);
-
-type HexError { kind: String; }         // "odd_length" | "invalid_char"
-```
+> **Deleted in the 2026-12-21 Breaking 0.55 Modernization Cut:**
+> `pond/http/client/` (alias `http`) and `pond/crypto/` (alias
+> `crypto`). `std::http` (`std::http::get` / `post` /
+> `request`, `std::http::Client`) is the HTTP client, and
+> `std::crypto` / `std::hex` / `std::os::getrandom` replace crypto
+> (HMAC-SHA256/512, SHA-256/512, the CSPRNG, hex). Every pond lib that
+> dials HTTP (`logfmt`, `tracing`) uses `std::http::post`.
 
 ### `pond/subprocess/` — alias `sub`
 
 ```hale
 type SpawnOpts { cmd: String; args: String; cwd: String;
-                 env: String; stdin: Bytes; timeout_ms: Int; }
+                 env: String; stdin: Bytes; timeout: Duration = 0s; }   // Duration (2026-12-21 cut)
 type ExitStatus { code: Int; signaled: Bool; signal: Int; }
 type Output { status: ExitStatus; stdout: Bytes; stderr: Bytes; }
 type SpawnError { kind: String; detail: String; errno: Int; }
@@ -1118,7 +1116,7 @@ fn is_tty(fd: Int) -> Bool;
 fn width() -> Int;                       // 0 when not a tty
 fn height() -> Int;
 fn write_raw(s: String) -> Int;          // one write(2); bypasses _IOLBF
-fn read_byte(timeout_ms: Int) -> Int;    // 0..255 / -1 timeout / -2 EOF
+fn read_byte(timeout: Duration) -> Int;   // 0..255 / -1 timeout / -2 EOF (Duration, 2026-12-21 cut)
 
 locus RawMode {                          // birth enables, dissolve restores
     params { active: Bool = false; }
@@ -1180,42 +1178,55 @@ Postgres driver speaking the pgwire v3 protocol over TCP (added
 2026-06; commits `d0f8123`, `f23c27b`, `6945294`). Satisfies
 `db::DbDriver`. Vendors `pond/db`.
 
-Auth: **trust** (empty `password`) and **SCRAM-SHA-256** (non-empty
-`password`; RFC 5802 / 7677), with SCRAM-SHA-256-PLUS channel binding
-when `channel_binding` asks (2026-12-06). Negotiated at
-`open()` from the server's Authentication reply. MD5 is unsupported.
-`password` is consumed only during the handshake. `vault` (`PgConn` and
-`PgPool`, default `""`; 2026-12-19) names a `std::secret` vault entry
-presented instead of `password`, revealed only into the SCRAM exchange; it
-wins when both are set, and a missing entry is `auth_failed` when the
-server asks for a password. A trust server asks for none, so neither
-`vault` nor `password` is consulted there; to refuse such a server, set
-`channel_binding: "require"`.
+**Breaking change, 2026-12-21 (Breaking 0.55 Modernization Cut):**
+`password: String` and `vault: String` are DELETED on both `PgConn`
+and `PgPool`. One credential surface remains:
+`credential: std::secret::Credential = std::secret::Credential { }`
+(sealed; `env_var:` or `vault:` source). When `credential.ready()` the
+revealed text goes into the SCRAM exchange's `@secret` parameter in the
+one statement that uses it; when not ready, the connection attempts
+trust. A server that asks for a password against an unready credential
+fails `auth_failed`. `sslmode` and `channel_binding` are now enums
+(`SslMode`, `ChannelBinding`), not strings — the wire spellings come
+from `SslMode::parse` / `::name` and `ChannelBinding::parse` / `::name`.
 
-**TLS** (2026-07-14, daydream-dvl): a `sslmode` param drives a
+Auth: **trust** (credential not ready) and **SCRAM-SHA-256** (credential
+ready; RFC 5802 / 7677), with SCRAM-SHA-256-PLUS channel binding when
+`channel_binding` asks (2026-12-06). Negotiated at `open()` from the
+server's Authentication reply. MD5 is unsupported. The credential is
+revealed only into the handshake, in one statement, through an
+`@secret` parameter. A trust server asks for no password, so the
+credential is not consulted there; to refuse such a server, set
+`channel_binding: ChannelBinding::Require`.
+
+**TLS** (2026-07-14, daydream-dvl): `sslmode: SslMode` drives a
 STARTTLS-style pgwire SSLRequest at the top of `open()`, before
-StartupMessage. Four values (libpq's load-bearing set):
+StartupMessage. Four variants (libpq's load-bearing set):
 
-| `sslmode`     | on server 'S' (TLS offered) | on server 'N' (no TLS) |
-|---------------|-----------------------------|------------------------|
-| `disable`     | (never sends SSLRequest)    | dials plaintext        |
-| `prefer` **(default)** | upgrade, no cert verify | fall back to plaintext |
-| `require`     | upgrade, **no** cert verify | **fail closed** (kind `tls`) |
-| `verify-full` | upgrade + hostname/chain verify vs system trust store | **fail closed** (kind `tls`) |
+| `SslMode` | wire string | on server 'S' (TLS offered) | on server 'N' (no TLS) |
+|---------------|---------------|-----------------------------|------------------------|
+| `SslMode::Disable` | `disable` | (never sends SSLRequest) | dials plaintext |
+| `SslMode::Prefer` **(default)** | `prefer` | upgrade, no cert verify | fall back to plaintext |
+| `SslMode::Require` | `require` | upgrade, **no** cert verify | **fail closed** (kind `tls`) |
+| `SslMode::VerifyFull` | `verify-full` | upgrade + hostname/chain verify vs system trust store | **fail closed** (kind `tls`) |
 
-Default is **`prefer`** (libpq's own default): opportunistic TLS with a
-plaintext fallback, so every existing plaintext-only call site keeps
-working while TLS-capable servers get encryption automatically.
-`require`/`verify-full` never downgrade. `verify-full` needs the
-server's CA in the system trust store; `require` does not (encrypt
-without authenticating — the sorcery-fleet posture vs RDS). An unknown
-`sslmode` is rejected at `open()` (kind `config`). A definitive TLS
-negotiation failure (refused under require/verify-full, handshake
-failure, junk reply) is fail-fast; a peer-close *before* the reply is a
-retryable `io` cold-dial transient. **Scheduler caveat:** hale's TLS
-recv blocks the OS thread (no async_io park), so a TLS PgConn/PgPool
-must NOT be placed on an async_io pool — fine on ordinary cooperative
-pools where pq already blocks.
+Default is **`SslMode::Prefer`** (libpq's own default): opportunistic
+TLS with a plaintext fallback, so every existing plaintext-only call
+site keeps working while TLS-capable servers get encryption
+automatically. `Require`/`VerifyFull` never downgrade. `VerifyFull`
+needs the server's CA in the system trust store; `Require` does not
+(encrypt without authenticating — the sorcery-fleet posture vs RDS). An
+unknown wire string is rejected by `SslMode::parse` at the caller's
+boundary (`hale` `@wire_case(kebab)`); `PgConn`/`PgPool` take the enum.
+`channel_binding` is `ChannelBinding` (`Disable` default, `Prefer`,
+`Require`): `Require` without TLS is refused at `open()` (kind
+`config`). A definitive TLS negotiation failure (refused under
+require/verify-full, handshake failure, junk reply) is fail-fast; a
+peer-close *before* the reply is a retryable `io` cold-dial transient.
+**Scheduler caveat:** hale's TLS recv blocks the OS thread (no
+async_io park), so a TLS PgConn/PgPool must NOT be placed on an
+async_io pool — fine on ordinary cooperative pools where pq already
+blocks.
 
 **`prefer` post-`'S'` handshake failure — deliberate libpq divergence
 (2026-07-15, daydream-dvl PR review B1).** The table's `'S'`/`'N'`
@@ -1254,13 +1265,18 @@ no-op instead of double-closing already-torn-down TLS handles.
 ```hale
 import "vendor/pond/db" as db;
 
+@wire_case(kebab)
+type SslMode = enum { Disable, Prefer, Require, VerifyFull };   // default SslMode::Prefer
+@wire_case(snake)
+type ChannelBinding = enum { Disable, Prefer, Require };       // default ChannelBinding::Disable
+
 locus PgConn {                                     // single connection
     params { host = "127.0.0.1"; port = 5432; user = "postgres";
-             password = "";                        // "" = trust; else SCRAM-SHA-256
              database = "postgres";
-             sslmode = "prefer";                   // disable|prefer|require|verify-full
-             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };   // (2026-12-06)
-             channel_binding = "disable";          // disable|prefer|require (2026-12-06)
+             credential: std::secret::Credential = std::secret::Credential { };  // sealed (2026-12-21 cut; replaces password+vault)
+             sslmode: SslMode = SslMode::Prefer;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
+             channel_binding: ChannelBinding = ChannelBinding::Disable;
              sock = -1; connected = false; tls = false;  // tls: derived, not a caller knob
              txn_state = "idle"; recv_chunk = 8192; /* + rx_buf BytesBuilder */ }
     // satisfies db::DbDriver: backend/open/close/exec/query_one/query_all/
@@ -1268,15 +1284,17 @@ locus PgConn {                                     // single connection
 }
 
 locus PgPool {                                     // fixed-size connection pool
-    params { host; port; user; password = ""; database;
-             sslmode = "prefer"; size: Int = 4; pool_tls = false;
-             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; channel_binding = "disable"; }   // (2026-12-06)
+    params { host; port; user; database;
+             credential: std::secret::Credential = std::secret::Credential { };  // sealed (2026-12-21 cut)
+             sslmode: SslMode = SslMode::Prefer; size: Int = 4; pool_tls = false;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
+             channel_binding: ChannelBinding = ChannelBinding::Disable; }
     // satisfies db::DbDriver; round-robin acquire over `size` PgConns.
-    // `password` + `sslmode` are threaded into each pooled PgConn's
-    // open(); `pool_tls` is derived once (homogeneous pool) and selects
-    // the transport for every pooled op. begin/commit/rollback are
-    // no-ops (tx_status: "n/a (pool)") — use a single PgConn for
-    // transactions.
+    // Each pooled PgConn is opened trust-first or with the credential's
+    // revealed text (one statement, @secret param); `pool_tls` is derived
+    // once (homogeneous pool) and selects the transport for every pooled
+    // op. begin/commit/rollback are no-ops (tx_status: "n/a (pool)") — use
+    // a single PgConn for transactions.
 }
 ```
 
@@ -1321,52 +1339,38 @@ locus Driver {                 // (2026-07-06 — promoted from pond/migrations)
 > `migs::SqliteDriver`) is the in-seed adapter for `DbDriver`
 > consumers. Build boxes need `libsqlite3-dev`.
 
-### `pond/router/` — alias `router`
-
-```hale
-type RouteParams {
-    qs:        String;              // raw query string ("a=1&b=2")
-    path_keys: bounded[String; 8];  // path captures (2026-07-02 —
-    path_vals: bounded[String; 8];  //  was tab-separated path_kv)
-}
-type Context { req: Request; params: RouteParams; }
-
-interface Handler {
-    fn handle(ctx: Context) -> Response;
-}
-
-interface Middleware {
-    fn before(ctx: Context) -> Context;
-    fn after(ctx: Context, resp: Response) -> Response;
-}
-
-locus Router {
-    params { not_found: fn(Context) -> Response = default_404; }
-    fn add(method: String, pattern: String, h: Handler) -> ();
-    fn use(m: Middleware) -> ();
-    fn dispatch(req: Request) -> Response;
-}
-
-fn path_param(p: RouteParams, name: String) -> String;  // "" if missing
-fn query_param(p: RouteParams, name: String) -> String; // "" if missing
-```
+> **Deleted in the 2026-12-21 Breaking 0.55 Modernization Cut:**
+> `pond/router/` (alias `router`) — its `RouteParams` (qs / path_keys /
+> path_vals), `Handler`, `Middleware`, `Router` (`add` / `use` /
+> `dispatch`) and `path_param` / `query_param` are superseded by
+> `std::http::Router` (hale ≥ v0.11.4). Programs route with the stdlib
+> surface directly.
 
 ### `pond/sessions/` — alias `sess`
+
+**Breaking change, 2026-12-21 (Breaking 0.55 Modernization Cut):**
+`secret: Bytes` and `ttl_seconds: Int` are DELETED. `SessionStore` is
+`@sealed` and takes `signer: std::secret::Signer` plus `ttl: Duration`;
+the clock is `std::time::Time` (`std::time::current()`), so the free
+fns take a `Time` / `Duration` instead of `now_seconds` /
+`ttl_seconds` ints. The key never reaches this lib's code: the signer
+computes and verifies the HMAC (zero-reveal).
 
 ```hale
 type Session { id: String; data: String; }  // data is tab-separated kv
 type SessionError { kind: String; }         // "tampered" | "expired" | "missing"
 
+@sealed
 locus SessionStore {
-    params { secret: Bytes; ttl_seconds: Int = 86400;
-             signer: std::secret::Signer = std::secret::Signer { }; }   // additive (2026-12-21), sealed; when ready() replaces secret
+    params { signer: std::secret::Signer = std::secret::Signer { };  // sealed (2026-12-21 cut; replaces secret)
+             ttl: Duration = 24h; }                                   // native Duration (was ttl_seconds: Int)
     fn read(cookie_header: String) -> Session fallible(SessionError);
     fn write(s: Session) -> String;        // returns Set-Cookie value
     fn invalidate(id: String) -> String;
 }
 
-fn sign_payload_signed(signer: std::secret::Signer, s: Session, now_seconds: Int, ttl_seconds: Int) -> String;   // (2026-12-21), zero-reveal
-fn verify_cookie_with(signer: std::secret::Signer, cookie_header: String, now_seconds: Int) -> Session fallible(SessionError);   // (2026-12-21)
+fn sign_payload(signer: std::secret::Signer, s: Session, now: std::time::Time, ttl: Duration) -> String;   // zero-reveal
+fn verify_cookie(signer: std::secret::Signer, cookie_header: String, now: std::time::Time) -> Session fallible(SessionError);
 
 fn get_value(s: Session, key: String) -> String;
 fn set_value(s: Session, key: String, val: String) -> Session;
@@ -1460,85 +1464,40 @@ locus Migrator {
 
 ## Tier 2 — Observability + supervision
 
-### `pond/logfmt/` — alias `logfmt`
+### `pond/logfmt/` — alias `logfmt`: `OtlpSink` only
 
-**Updated 2026-06-08.** These loci structurally satisfy the
-**`std::text::Sink`** interface (`write`/`line`/`newline`) — there is
-no `std::log::Sink`. That interface is **non-fallible**, so the sink
-methods stay non-fallible (making them `fallible(E)` would break
-interface satisfaction); failures ride the structural channel. This
-lib is EXEMPT from the v0.8.1 fallible flip, not a pending migration.
+**Trimmed 2026-12-21 (Breaking 0.55 Modernization Cut).** The lib ships
+one locus, `OtlpSink`; `FileSink` and `ConsoleSink` are DELETED
+(`std::log::FileSink` / `std::log::ConsoleSink` own those, promoted in
+hale ≥ v0.11.8). `OtlpSink` structurally satisfies the **`std::text::Sink`**
+interface (`write`/`line`/`newline`) — there is no `std::log::Sink`.
+That interface is **non-fallible**, so the sink methods stay
+non-fallible (making them `fallible(E)` would break interface
+satisfaction); failures ride the structural channel. This lib is
+EXEMPT from the v0.8.1 fallible flip, not a pending migration. The
+OTLP flush POSTs via `std::http::post` (no `pond/http/client` dep).
 
 ```hale
-// FileSink / OtlpSink satisfy std::text::Sink (non-fallible).
-
-locus FileSink {
-    params { path: String; max_size_bytes: Int = 10000000;
-             keep_files: Int = 5; }
+locus OtlpSink {                          // OTLP over HTTP; sole locus of the lib
+    params { endpoint: String; service_name: String = "hale-app";
+             batch_size: Int = 32; }
     fn write(s: String) -> ();
     fn line(s: String) -> ();
     fn newline() -> ();
-}
-
-locus OtlpSink {                          // OTLP over HTTP
-    params { endpoint: String; service_name: String; }
-    fn write(s: String) -> ();
-    fn line(s: String) -> ();
-    fn newline() -> ();
-}
-
-locus ConsoleSink {                       // colored human-facing console lines
-    params { color: Bool = true;          // true = AUTO: tty-probed at birth
-                                          // (std::term::is_tty(2)); NO_COLOR wins;
-                                          // FORCE_COLOR keeps color in pipes
-             show_time: Bool = true; }    // dim HH:MM:SS (UTC) prefix
-    fn write(s: String) -> ();
-    fn line(s: String) -> ();
-    fn newline() -> ();
-    // log.** subscriber: colored badge + dim path; WARN/ERROR → stderr
+    fn on_event(e: std::log::LogEvent) -> ();   // log.** subscriber, source severity kept
+    fn flush() -> ();
+    fn pending_payload() -> String;
+    fn batches_count() -> Int;
+    fn pending_event_count() -> Int;
+    fn last_error_kind() -> String;
 }
 ```
 
-### `pond/metrics/` — alias `metrics`
-
-**Updated 2026-06-08 — CQRS no-locus-return.** `counter` / `gauge` /
-`histogram` return loci, so they are **free fns** (a method may not
-return a locus). `Registry` keeps `render()` (data return).
-`MetricsEndpoint.handle` takes `std::http::Request` directly (it
-satisfies `std::http::Handler`, not `router::Handler`).
-
-```hale
-type Labels { kv: String; }              // "k1=v1\tk2=v2"
-
-locus Registry {                         // single instance per app
-    params { namespace: String = ""; store: MetricMap; histograms: HistogramList; }
-    fn render() -> String;               // Prometheus exposition format
-}
-
-// Factories are FREE FNS (return a locus):
-fn counter(reg: Registry, name: String, labels: Labels) -> Counter;
-fn gauge(reg: Registry, name: String, labels: Labels) -> Gauge;
-fn histogram(reg: Registry, name: String, buckets: mat::Matrix, labels: Labels) -> Histogram;
-
-// Label builders (no String[] in v1):
-fn labels_empty() -> Labels;
-fn labels_one(k: String, v: String) -> Labels;
-fn labels_two(k1: String, v1: String, k2: String, v2: String) -> Labels;
-fn labels_append(l: Labels, k: String, v: String) -> Labels;
-
-locus Counter   { fn inc() -> (); fn add(v: Float) -> (); }
-locus Gauge     { fn set(v: Float) -> (); fn inc() -> (); fn dec() -> (); }
-locus Histogram { fn observe(v: Float) -> (); }
-
-locus MetricsEndpoint {                  // HTTP handler (std::http::Handler)
-    params { registry: Registry; }
-    fn handle(req: std::http::Request) -> std::http::Response;
-}
-```
-
-`MetricMap` is opted into `@form(hashmap, sync = serialized)` so a
-metrics-endpoint pool can read counters that producer pools write
-(commit `b8745bf`).
+> **Deleted in the 2026-12-21 Breaking 0.55 Modernization Cut:**
+> `pond/metrics/` (alias `metrics`) — `std::metrics` owns the
+> Registry, counter/gauge/histogram and Prometheus exposition.
+> `pond/router/` (alias `router`) — `std::http::Router` owns routing
+> and path params.
 
 ### `pond/supervisor/` — alias `sup`
 
@@ -1550,7 +1509,7 @@ type ChildSpec { name: String; restart: String; }  // restart: "permanent" |
 
 locus Supervisor {
     params { strategy: SupStrategy; max_restarts: Int = 3;
-             window_seconds: Int = 60; }
+             window: Duration = 60s; }   // native Duration (2026-12-21 cut; was window_seconds: Int)
     fn add_child(spec: ChildSpec, child: LocusRef) -> ();
     // on_failure machinery routes through the strategy
 }
@@ -1561,7 +1520,7 @@ locus Supervisor {
 ```hale
 type SpanId { id: String; }
 type Span { id: SpanId; parent: SpanId; name: String;
-            start_ns: Int; end_ns: Int; attrs: String; }
+            start: Duration; end: Duration; attrs: String; }   // native Duration (2026-12-21 cut; was start_ns/end_ns: Int)
 
 locus Tracer {                           // one per app; mirrors locus tower
     params { service_name: String; }
@@ -1644,14 +1603,14 @@ type StoredMsg  { subject: String; seq: Int; headers: String; data: Bytes; time_
 fn with_header(block: String, name: String, value: String) -> String fallible(NatsError);   // kind header (2026-11-26)
 type PubAck     { stream: String; seq: Int; duplicate: Bool; }
 type ConsumerSpec { durable: String; filter = ""; deliver = "all";   // all|new|last|by_start_sequence|by_start_time
-                    start_seq: Int = 0; start_time: String = ""; ack_wait_ms: Int = 0;
+                    start_seq: Int = 0; start_time: String = ""; ack_wait: Duration = 0s;
                     max_ack_pending: Int = 0;                        // 0: the server's default (2026-10-31)
                     max_deliver: Int = 0; }                          // 0: the server's default, unlimited (2026-11-26)
 type StreamSpec { name: String; subjects: String;                    // comma-separated (2026-11-26)
                   retention = "limits"; storage = "file";            // limits|workqueue|interest; file|memory
-                  max_age_ms = 0; max_msgs = 0; max_bytes = 0; max_msgs_per_subject = 0;   // 0: no limit
+                  max_age: Duration = 0s; max_msgs = 0; max_bytes = 0; max_msgs_per_subject = 0;   // 0: no limit
                   discard = "old"; discard_new_per_subject = false;  // old|new
-                  duplicate_window_ms = 0; allow_msg_ttl = false; }  // 0: the server's 2 min; Nats-TTL (nats-server 2.11)
+                  duplicate_window: Duration = 0s; allow_msg_ttl = false; }  // 0s: the server's 2 min; Nats-TTL (nats-server 2.11)
 type Delivery   = enum { AtLeastOnce, Latest };      // per binding (2026-10-31)
 type Outbound   { subject: String; data: Bytes; latest: Bool = false;
                   ack: Bool = false; }                // an untyped message's acknowledgement (2026-10-31)
@@ -1669,9 +1628,9 @@ fn js_meta(reply: String) -> JsMeta fallible(NatsError);   // a $JS.ACK subject,
 fn header_value(headers: String, name: String) -> String; // any case, "" absent (2026-11-26)
 
 locus NatsClient {
-    params { url = "nats://127.0.0.1:4222"; user = ""; pass = ""; token = ""; name = "";
-             credential: std::secret::Credential;        // sealed: user's password, or the token (2026-10-31)
-             echo = true; timeout = 5s;                  // nats:// or tls:// (INFO, then TLS upgrade)
+    params { url = "nats://127.0.0.1:4222"; user = ""; name = "";
+             credential: std::secret::Credential = std::secret::Credential { };   // ONLY credential surface (pass/token deleted 2026-12-21)
+             echo = true; timeout: Duration = 5s;        // native Duration; nats:// or tls:// (INFO, then TLS upgrade)
              inbox_prefix = "_INBOX";                    // where a request's reply waits (2026-10-31)
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // tls:// and tls_required (2026-12-06)
     fn open() -> Bool;                                     // dial (within timeout), INFO, CONNECT, PING/PONG; last_error on fail
@@ -1701,15 +1660,15 @@ fn js_consumer_info(c: NatsClient, stream: String, consumer: String) -> Consumer
 fn js_stream_msg_get(c: NatsClient, stream: String, seq: Int) -> StoredMsg fallible(NatsError);         // no_messages if absent (2026-11-26)
 fn js_stream_msg_next(c: NatsClient, stream: String, subject: String, seq: Int) -> StoredMsg fallible(NatsError);   // next_by_subj (2026-11-26)
 fn js_stream_msg_delete(c: NatsClient, stream: String, seq: Int) -> () fallible(NatsError);             // 10043 gone, 10057 past the end (2026-11-26)
-fn js_next(c: NatsClient, stream: String, consumer: String, wait_ms: Int) -> NatsMsg fallible(NatsError);
+fn js_next(c: NatsClient, stream: String, consumer: String, wait: Duration) -> NatsMsg fallible(NatsError);   // Duration (2026-12-21 cut)
 fn js_ack(c: NatsClient, m: NatsMsg) -> () fallible(NatsError);
-fn js_nak(c: NatsClient, m: NatsMsg, delay_ms: Int) -> () fallible(NatsError);   // again after delay_ms, 0 at once (2026-11-26)
+fn js_nak(c: NatsClient, m: NatsMsg, delay: Duration) -> () fallible(NatsError);   // again after delay, 0s at once (2026-11-26)
 fn js_term(c: NatsClient, m: NatsMsg) -> () fallible(NatsError);                 // never again (2026-11-26)
 
 locus JsPuller {                                          // one consumer pulled without holding the connection (2026-11-26)
     params { stream: String; consumer: String; }          // read: inbox, sid, pulling, left, received, refused
     fn open(c: NatsClient) -> () fallible(NatsError);     // SUB <c.inbox_prefix>.<hex>.*; fetch does it if not done
-    fn fetch(c: NatsClient, batch: Int, expires_ms: Int, no_wait: Bool) -> () fallible(NatsError);   // publishes the pull, returns
+    fn fetch(c: NatsClient, batch: Int, expires: Duration, no_wait: Bool) -> () fallible(NatsError);   // publishes the pull, returns
     fn wants_pull() -> Bool;                              // no pull open, or one 2 s past its expiry
     fn owns(m: NatsMsg) -> Bool;                          // arrived on this puller's inbox
     fn take(m: NatsMsg) -> JsPulled;                      // what it is; the pull's bookkeeping updated
@@ -1723,28 +1682,30 @@ locus NatsAdapter {                                       // std::bus adapter: p
 
 locus NatsPublisher {                                     // publish-only adapter: dial, PubAck, hang up per send (2026-10-31)
     params { url = ""; subject_prefix = ""; name = "hale-bus-publisher";   // url "": publishes nothing
-             user = ""; pass = ""; token = ""; credential: std::secret::Credential; timeout = 2s;
+             user = ""; credential: std::secret::Credential = std::secret::Credential { };   // ONLY credential surface (pass/token deleted 2026-12-21)
+             timeout: Duration = 2s;                      // native Duration (2026-12-21 cut)
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn send(subject: String, bytes: Bytes);               // failures: a warn on std::log (logger `nats`), dropped
 }
 
 locus NatsConn {                                          // the program places it `pinned`
-    params { url; user; pass; token; credential; name; timeout = 5s;
+    params { url; user; credential: std::secret::Credential = std::secret::Credential { }; name; timeout: Duration = 5s;
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };   // (2026-12-06)
              subjects = "";  queue = "";                  // core inbound, comma-separated
              subject_prefix = "";                         // on every wire subject, off every inbound one
              untyped = "";                                // wire subjects under it go to NatsInbound (2026-10-31)
              inbox_prefix = "_INBOX";                     // the conn's own reply subjects (2026-10-31)
              jetstream = false;                           // outbound acked by PubAck, else PING barrier
-             stream = ""; consumer: ConsumerSpec;         // JetStream inbound (durable pull)
-             pull_batch = 64; ack_window_ms = 10000; run_for_ms = 0; reconnect_max_ms = 2000;
-             latest_confirm_ms = 2000;                    // an unconfirmed latest-value write closes the conn (v0.9.1)
-             latest_backoff_max_ms = 30000; }             // then redial after 1 s, doubling to this; a confirmation resets it
-    closure delivery { captures: sent, acked, last_error; epoch inline; }   // violated past ack_window_ms (at-least-once only)
+             stream = ""; consumer: ConsumerSpec = ConsumerSpec { };   // JetStream inbound (durable pull)
+             pull_batch = 64;                             // every timer below is a native Duration (2026-12-21 cut)
+             ack_window: Duration = 10s; run_for: Duration = 0s; reconnect_max: Duration = 2s;
+             latest_confirm: Duration = 2s;               // an unconfirmed latest-value write closes the conn (v0.9.1)
+             latest_backoff_max: Duration = 30s; }        // then redial after 1 s, doubling to this; a confirmation resets it
+    closure delivery { captures: sent, acked, last_error; epoch inline; }   // violated past ack_window (at-least-once only)
 }
 
 locus NatsFake {                                          // NatsConn's broker-less stand-in
-    params { ack = true; ack_window_ms = 10000; keep = 1000;   // a latest-value message is never audited
+    params { ack = true; ack_window: Duration = 10s; keep = 1000;   // a latest-value message is never audited
              untyped = ""; }                              // as NatsConn's; acks counted in `acks` (2026-10-31)
     closure delivery { captures: sent, acked, last_error; epoch inline; }
     fn inject(subject: String, data: Bytes);              // as though the server sent it
@@ -1769,20 +1730,22 @@ type LlmResponse { text: String; stop_reason: String;
                    input_tokens: Int; output_tokens: Int; }
 type LlmError    { kind: String; status: Int; detail: String; }
 
-locus AnthropicClient {
-    params { api_key: String; base_url: String = "https://api.anthropic.com";
+@sealed locus AnthropicClient {
+    params { base_url: String = "https://api.anthropic.com";
              default_model: String = "claude-opus-4-7";
-             credential: std::secret::Credential = std::secret::Credential { };   // additive (2026-12-21), sealed; when ready() replaces api_key
+             max_body: ByteCount = 16MiB;               // (2026-12-21 cut)
+             credential: std::secret::Credential = std::secret::Credential { };   // ONLY credential surface (api_key deleted 2026-12-21)
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn complete(req: LlmRequest) -> LlmResponse fallible(LlmError);
     fn stream(req: LlmRequest) -> ();    // emits Chunk topic
     bus { publish LlmChunk; publish LlmDone; }
 }
 
-locus OpenAiClient {
-    params { api_key: String; base_url: String = "https://api.openai.com";
+@sealed locus OpenAiClient {
+    params { base_url: String = "https://api.openai.com";
              default_model: String = "gpt-4o";
-             credential: std::secret::Credential = std::secret::Credential { };   // additive (2026-12-21), sealed; when ready() replaces api_key
+             max_body: ByteCount = 16MiB;               // (2026-12-21 cut)
+             credential: std::secret::Credential = std::secret::Credential { };   // ONLY credential surface (api_key deleted 2026-12-21)
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn complete(req: LlmRequest) -> LlmResponse fallible(LlmError);
     fn stream(req: LlmRequest) -> ();
@@ -1842,7 +1805,7 @@ type SandboxResult { exit_code: Int; stdout: String; stderr: String; }
 type SandboxError { kind: String; }       // "timeout" | "oom" | "spawn_failed"
 
 locus Sandbox {
-    params { runtime: String = "python3"; timeout_ms: Int = 30000;
+    params { runtime: String = "python3"; timeout: Duration = 30s;   // native Duration (2026-12-21 cut; was timeout_ms: Int)
              memory_limit_mb: Int = 512; }
     fn run_code(code: String) -> SandboxResult fallible(SandboxError);
     fn run_file(path: String) -> SandboxResult fallible(SandboxError);
@@ -1917,7 +1880,7 @@ type Event {
     btn: String; x: Int; y: Int;          // mouse
     w: Int; h: Int;                       // resize
 }
-fn next_event(timeout_ms: Int) -> Event;
+fn next_event(timeout: Duration) -> Event;   // native Duration (2026-12-21 cut; was timeout_ms: Int)
 
 // screen — cell grid + diff renderer
 locus Screen {

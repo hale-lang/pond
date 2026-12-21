@@ -25,10 +25,10 @@
 // someone else could take first. The server waits in `accept` whenever
 // it has no connection, so the test ends it by shutting that socket
 // (`std::io::tcp::__shutdown_listen_socket(fd)`) once it is done; it
-// also stops after `run_for_ms`, at its next connection or read. A
+// also stops after `run_for`, at its next connection or read. A
 // failed assertion unwinds the test by joining the server, which may be
 // waiting in `accept` then: `LoopWatch`, pinned beside it, shuts the
-// socket after `after_ms` if the server has not ended, and closes it.
+// socket after `after` if the server has not ended, and closes it.
 
 import "../.." as nats;
 
@@ -67,16 +67,16 @@ topic ServerDone {
 locus LoopWatch {
     params {
         fd: Int = -1;
-        after_ms: Int = 20000;
+        after: Duration = 20s;
         done: Bool = false;
     }
     bus { subscribe ServerDone as on_done; }
     fn on_done(d: Done) { if d.fd == self.fd { self.done = true; } }
-    // @unbounded: a test fixture's loop, ended by the server or after_ms.
+    // @unbounded: a test fixture's loop, ended by the server or after.
     @unbounded
     run() {
         let started = std::time::monotonic_ns();
-        while !self.done && std::time::monotonic_ns() - started < self.after_ms * 1000000 {
+        while !self.done && std::time::monotonic_ns() - started < self.after / 1ms * 1000000 {
             std::time::sleep(10ms);
         }
         if !self.done {
@@ -96,7 +96,7 @@ locus LoopServer {
         fd: Int = -1;
         // "" accepts any CONNECT
         secret: String = "";
-        run_for_ms: Int = 5000;
+        run_for: Duration = 5s;
         up: Bool = true;
         silent: Bool = false;
         conn: Int = -1;
@@ -203,11 +203,11 @@ locus LoopServer {
         return true;
     }
 
-    // @unbounded: a test fixture's loop, ended by run_for_ms.
+    // @unbounded: a test fixture's loop, ended by run_for.
     @unbounded
     run() {
         let started = std::time::monotonic_ns();
-        while !self.closed && std::time::monotonic_ns() - started < self.run_for_ms * 1000000 {
+        while !self.closed && std::time::monotonic_ns() - started < self.run_for / 1ms * 1000000 {
             if self.conn < 0 {
                 self.take();
             } else {

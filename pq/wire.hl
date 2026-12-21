@@ -271,6 +271,9 @@ fn sasl_offers(body: Bytes, total: Int, mechanism: String) -> Bool {
     return false;
 }
 
+// (the enum lives in the sslmode section below, with SslMode: ChannelBinding
+// is the SCRAM binding half of the same TLS posture.)
+
 // ===== channel_binding / SCRAM-SHA-256-PLUS =====
 //
 // The caller-facing knob (PgConn + PgPool) is `channel_binding`, libpq's:
@@ -289,11 +292,6 @@ fn sasl_offers(body: Bytes, total: Int, mechanism: String) -> Bool {
 // SHA-512 needs that hash, which hale does not expose, and its exchange
 // fails (auth_failed) under prefer or require.
 
-/// Whether `mode` is a valid channel_binding value (disable/prefer/require).
-fn is_valid_channel_binding(mode: String) -> Bool {
-    return mode == "disable" || mode == "prefer" || mode == "require";
-}
-
 // scram_binding — what the SCRAM exchange does about the channel, from the
 // knob, whether the connection is TLS, whether the server offered
 // SCRAM-SHA-256-PLUS and whether the certificate's hash is to hand:
@@ -302,9 +300,9 @@ fn is_valid_channel_binding(mode: String) -> Bool {
 //   "n"      — SCRAM-SHA-256, gs2 "n,,"
 //   "refuse" — channel_binding=require cannot be met: fail closed.
 /// Decide the SCRAM channel-binding mode: "plus" | "y" | "n" | "refuse".
-fn scram_binding(mode: String, tls: Bool, offers_plus: Bool, have_hash: Bool) -> String {
-    if mode == "disable" { return "n"; }
-    let required = mode == "require";
+fn scram_binding(mode: ChannelBinding, tls: Bool, offers_plus: Bool, have_hash: Bool) -> String {
+    if mode == ChannelBinding::Disable { return "n"; }
+    let required = mode == ChannelBinding::Require;
     if !tls { return if required { "refuse" } else { "n" }; }
     if offers_plus {
         if have_hash { return "plus"; }
@@ -359,32 +357,40 @@ fn is_fail_fast_kind(kind: String) -> Bool {
 // These pure predicates keep the policy offline-testable and are the
 // single source of truth consumed by pq.hl's __negotiate_tls.
 
-/// Whether `mode` is a valid sslmode value
-/// (disable/prefer/require/verify-full).
-fn is_valid_sslmode(mode: String) -> Bool {
-    return mode == "disable" || mode == "prefer"
-        || mode == "require" || mode == "verify-full";
-}
+/// The TLS negotiation policy the caller-facing `sslmode` param of PgConn
+/// and PgPool takes: disable | prefer (default) | require | verify-full,
+/// as libpq's. An enum, so an unknown value cannot be constructed (its
+/// wire spelling is `SslMode::parse(s)`, `SslMode::name(v)`).
+@wire_case(kebab)
+/// TLS negotiation policy: Disable | Prefer (default) | Require | VerifyFull.
+type SslMode = enum { Disable, Prefer, Require, VerifyFull };
+
+/// The SCRAM channel binding the caller-facing `channel_binding` param of
+/// PgConn and PgPool takes: disable (default) | prefer | require, libpq's.
+/// An enum, so an unknown value cannot be constructed (`parse`/`name`).
+@wire_case(snake)
+/// SCRAM channel binding: Disable (default) | Prefer | Require.
+type ChannelBinding = enum { Disable, Prefer, Require };
 
 // sslmode_wants_tls — send the SSLRequest preamble (everything but disable).
 /// Whether sslmode sends the SSLRequest preamble (everything but disable).
-fn sslmode_wants_tls(mode: String) -> Bool {
-    return mode != "disable";
+fn sslmode_wants_tls(mode: SslMode) -> Bool {
+    return mode != SslMode::Disable;
 }
 
 // sslmode_requires_tls — on a server 'N' (TLS refused), must we fail closed
 // rather than downgrade to plaintext? require + verify-full: yes.
 /// Whether a refused TLS offer ('N') must fail closed (require,
 /// verify-full).
-fn sslmode_requires_tls(mode: String) -> Bool {
-    return mode == "require" || mode == "verify-full";
+fn sslmode_requires_tls(mode: SslMode) -> Bool {
+    return mode == SslMode::Require || mode == SslMode::VerifyFull;
 }
 
 // sslmode_verify — pass verify=true to std::io::tls::upgrade (authenticate
 // the peer). Only verify-full; require encrypts without verifying.
 /// Whether the TLS upgrade verifies the peer certificate (verify-full).
-fn sslmode_verify(mode: String) -> Bool {
-    return mode == "verify-full";
+fn sslmode_verify(mode: SslMode) -> Bool {
+    return mode == SslMode::VerifyFull;
 }
 
 // classify_ssl_reply — pure decision table for the single unframed reply
@@ -413,7 +419,7 @@ fn sslmode_verify(mode: String) -> Bool {
 //                       as the transient "io" case, not here).
 /// Decide the reply byte to SSLRequest: "upgrade" | "plaintext" |
 /// "refuse" | "protocol_error".
-fn classify_ssl_reply(reply_byte: Int, sslmode: String) -> String {
+fn classify_ssl_reply(reply_byte: Int, sslmode: SslMode) -> String {
     if reply_byte == 83 { return "upgrade"; }
     if reply_byte == 78 {
         if sslmode_requires_tls(sslmode) { return "refuse"; }

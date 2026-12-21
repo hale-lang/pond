@@ -1,11 +1,9 @@
 // pond/_util/kvpack -- tab-separated key=value walker.
 //
 // Consolidates the `get_value` / `set_value` lookup pattern that
-// surfaces with the same shape across:
+// surfaces with the same shape on code like:
 //
 //   - pond/sessions::Session.data        (`k1=v1\tk2=v2\t...`)
-//   - pond/router::RouteParams.path_kv   (same wire shape)
-//   - pond/metrics::Labels.kv            (same wire shape)
 //
 // Each lib's user-facing type wraps a single String field, so the
 // kvpack helpers operate on the String directly -- consumers

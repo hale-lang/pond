@@ -16,17 +16,33 @@ fn crlf() -> String { return "\r\n"; }
 
 /// `CONNECT {…}` with the options this client speaks: no verbose
 /// `+OK`s, headers on, `echo` as asked (false keeps a process's own
-/// publishes from coming back to it), and whichever credentials are
-/// set (a token wins over user/pass).
-fn connect_line(user: String, pass: String, token: String, name: String, echo: Bool) -> String {
-    return connect_line_of(user, pass, token, name, echo, false);
-}
-
-/// `connect_line` for a sealed credential: its place is left empty for
-/// `with_secret` to fill — `user`'s `pass` when there is a user, the
-/// `auth_token` when there is none.
+/// publishes from coming back to it), and `user` when there is one.
+///
+/// The password — or with no `user` the token — is a sealed credential's
+/// and never a plain String: its place is left empty for `with_secret`
+/// to fill, `user`'s `pass` when there is a user, the `auth_token` when
+/// there is none.
 fn sealed_connect_line(user: String, name: String, echo: Bool) -> String {
-    return connect_line_of(user, "", "", name, echo, true);
+    let b = std::json::Builder { };
+    b.begin_object();
+    b.bool_field("verbose", false);
+    b.bool_field("pedantic", false);
+    b.bool_field("tls_required", false);
+    b.string_field("lang", "hale");
+    b.string_field("version", "0.1.0");
+    b.int_field("protocol", 1);
+    b.bool_field("headers", true);
+    b.bool_field("no_responders", true);
+    b.bool_field("echo", echo);
+    if len(name) > 0 { b.string_field("name", name); }
+    if len(user) == 0 {
+        b.string_field("auth_token", "");
+    } else {
+        b.string_field("user", user);
+        b.string_field("pass", "");
+    }
+    b.end_object();
+    return "CONNECT " + b.result() + crlf();
 }
 
 /// `line`, a `sealed_connect_line`, with `secret` in the credential's
@@ -42,38 +58,6 @@ fn with_secret(line: String, secret: String) -> String {
     }
     if at < 0 { return line; }
     return line[0..(at + skip)] + std::json::escape_string(secret) + line[(at + skip)..len(line)];
-}
-
-fn connect_line_of(
-    user: String,
-    pass: String,
-    token: String,
-    name: String,
-    echo: Bool,
-    sealed: Bool
-) -> String {
-    let b = std::json::Builder { };
-    b.begin_object();
-    b.bool_field("verbose", false);
-    b.bool_field("pedantic", false);
-    b.bool_field("tls_required", false);
-    b.string_field("lang", "hale");
-    b.string_field("version", "0.1.0");
-    b.int_field("protocol", 1);
-    b.bool_field("headers", true);
-    b.bool_field("no_responders", true);
-    b.bool_field("echo", echo);
-    if len(name) > 0 { b.string_field("name", name); }
-    if sealed && len(user) == 0 {
-        b.string_field("auth_token", "");
-    } else if len(token) > 0 {
-        b.string_field("auth_token", token);
-    } else if len(user) > 0 {
-        b.string_field("user", user);
-        b.string_field("pass", pass);
-    }
-    b.end_object();
-    return "CONNECT " + b.result() + crlf();
 }
 
 /// `PUB <subject> [reply] <size>\r\n<payload>\r\n`.

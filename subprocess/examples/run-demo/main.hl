@@ -46,7 +46,7 @@ locus RunDemo {
             cwd: "",
             env: "",
             stdin: std::bytes::from_string(""),
-            timeout_ms: 5000,
+            timeout: 5s,
         };
         let _ = sub::spawn(opts) or self.report(err);
 

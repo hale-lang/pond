@@ -6,11 +6,11 @@
 // events: UTF-8 assembly, CSI/SS3 escape sequences with
 // modifier decoding, SGR mouse reporting, bracketed paste.
 //
-// The parser is pull-shaped: `next_event(timeout_ms)` reads at
+// The parser is pull-shaped: `next_event(timeout)` reads at
 // most one event's worth of bytes via std::io::stdin::read_byte
 // `kind: "none"` on timeout. Program's frame loop calls it with
-// the frame budget as the timeout, so input polling IS the
-// frame clock.
+// the frame budget as the native Duration timeout, so input
+// polling IS the frame clock.
 
 /// One parsed input event: "none" | "key" | "mouse" | "paste" | "tick" |
 /// "resize" | "eof" | "quit" (quit is delivered once by Program after its loop
@@ -43,12 +43,13 @@ type Event {
     h: Int = 0;
 }
 
+/// Read one input event, waiting up to the native `timeout` Duration for the
+/// first byte (truncated to whole milliseconds at the syscall boundary);
+/// returns kind "none" on timeout or "eof" at stdin EOF.
 // @unbounded: one Event per decoded input sequence, handed to the caller.
 @unbounded
-/// Read one input event, waiting up to `timeout_ms` for the first byte;
-/// returns kind "none" on timeout or "eof" at stdin EOF.
-fn next_event(timeout_ms: Int) -> Event {
-    let b = std::io::stdin::read_byte(timeout_ms);
+fn next_event(timeout: Duration) -> Event {
+    let b = std::io::stdin::read_byte(timeout / 1ms);
     if b == -1 { return Event { kind: "none" }; }
     if b == -2 { return Event { kind: "eof" }; }
     if b == 27 { return __parse_escape(); }

@@ -73,7 +73,7 @@ fn main() {
     let mut stored = 0;
     let mut subject_ok = true;
     while stored < 10 {
-        let m = nats::js_next(c, stream, "count", 300) or nats::NatsMsg { subject: "none" };
+        let m = nats::js_next(c, stream, "count", 300ms) or nats::NatsMsg { subject: "none" };
         if m.subject == "none" { break; }
         if m.subject != "pond.nats.publisher.out" { subject_ok = false; }
         stored = stored + 1;

@@ -9,7 +9,7 @@
 //
 //   type SpanId { id: String; }
 //   type Span   { id: SpanId; parent: SpanId; name: String;
-//                 start_ns: Int; end_ns: Int; attrs: String; }
+//                 start: Duration; end: Duration; attrs: String; }
 //
 // The locus tower's nesting maps directly onto Span.parent —
 // every span declares the SpanId of the enclosing scope. An
@@ -32,15 +32,15 @@ type SpanId {
 }
 
 /// One completed (or about-to-be-completed) trace span, published as the
-/// SpanCompleted topic payload at end_span. `start_ns`/`end_ns` are monotonic
-/// nanoseconds for elapsed-time differences only; `attrs` is `key=value\t...`
-/// (empty means none).
+/// SpanCompleted topic payload at end_span. `start`/`end` are native Duration
+/// readings from `std::time::monotonic()` for elapsed-time differences only;
+/// `attrs` is `key=value\t...` (empty means none).
 type Span {
     id: SpanId;
     parent: SpanId;
     name: String = "";
-    start_ns: Int = 0;
-    end_ns: Int = 0;
+    start: Duration = 0ns;
+    end: Duration = 0ns;
     attrs: String = "";
 }
 

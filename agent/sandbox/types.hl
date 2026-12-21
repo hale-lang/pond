@@ -15,7 +15,7 @@
 // the methods below now drive real subprocess invocations
 // (via `sub::run_cmd` + `std::io::fs::mktemp` / `write_file`
 // / `unlink`). See FRICTION.log for the small set of forwarded
-// no-ops (`timeout_ms`, `memory_limit_mb`).
+// no-ops (`timeout`, `memory_limit_mb`).
 
 /// The success payload of a sandboxed run. `exit_code` is the runtime's
 /// own exit status (0 = OK; non-zero = user-code or runtime error);
@@ -27,7 +27,7 @@ type SandboxResult {
 }
 
 /// fallible(SandboxError) payload across the surface. `kind` is
-/// "timeout" (exceeded timeout_ms), "oom" (reserved; not yet enforced),
+/// "timeout" (exceeded timeout), "oom" (reserved; not yet enforced),
 /// "spawn_failed" (subprocess invocation failed), "io" (temp-file
 /// trouble), or "unsupported" (reserved legacy tag). `detail` is a
 /// human-readable explanation.

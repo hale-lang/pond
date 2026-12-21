@@ -179,10 +179,10 @@ fn settle(c: NatsClient, m: NatsMsg, word: String) fallible(NatsError) {
 }
 
 /// Hand a pulled message back unacknowledged: the consumer delivers it
-/// again after `delay_ms` (0: at once), to this puller or another.
-fn js_nak(c: NatsClient, m: NatsMsg, delay_ms: Int) fallible(NatsError) {
-    let word = if delay_ms > 0 {
-        "-NAK {\"delay\":" + to_string(delay_ms * 1000000) + "}"
+/// again after `delay` (0ms: at once), to this puller or another.
+fn js_nak(c: NatsClient, m: NatsMsg, delay: Duration) fallible(NatsError) {
+    let word = if delay > 0ns {
+        "-NAK {\"delay\":" + to_string(delay / 1ms * 1000000) + "}"
     } else {
         "-NAK"
     };
@@ -204,7 +204,7 @@ fn js_term(c: NatsClient, m: NatsMsg) fallible(NatsError) {
 /// let p = nats::JsPuller { stream: "WORK", consumer: "w_a" };
 /// p.open(c) or raise;
 /// while running {
-///     if p.wants_pull() { p.fetch(c, 4, 5000, false) or raise; }
+///     if p.wants_pull() { p.fetch(c, 4, 5s, false) or raise; }
 ///     if c.read_msg(250ms) && p.owns(c.last) {
 ///         let got = p.take(c.last);
 ///         if got.kind == "msg" { ... nats::js_ack(c, got.msg) or raise; }
@@ -246,19 +246,19 @@ locus JsPuller {
     }
 
     /// Ask the consumer for up to `batch` messages, and return at once.
-    /// `expires_ms` > 0: the server ends the pull after that long with
+    /// `expires` > 0ns: the server ends the pull after that long with
     /// an "expired" status if the batch is not full. `no_wait`: the
     /// pull takes what the consumer has, up to `batch`, and ends with
-    /// "no_messages" as soon as it has no more; with `expires_ms` as
+    /// "no_messages" as soon as it has no more; with `expires` as
     /// well, a consumer with nothing at all is waited on for up to
-    /// `expires_ms` (then "expired"). A new fetch replaces the current pull's bookkeeping; the
+    /// `expires` (then "expired"). A new fetch replaces the current pull's bookkeeping; the
     /// earlier pull's messages are still taken, its statuses are
     /// "stale".
-    fn fetch(c: NatsClient, batch: Int, expires_ms: Int, no_wait: Bool) fallible(NatsError) {
+    fn fetch(c: NatsClient, batch: Int, expires: Duration, no_wait: Bool) fallible(NatsError) {
         self.open(c) or raise;
         let n = if batch > 0 { batch } else { 1 };
         let mut body = "{\"batch\":" + to_string(n);
-        if expires_ms > 0 { body = body + ",\"expires\":" + to_string(expires_ms * 1000000); }
+        if expires > 0ns { body = body + ",\"expires\":" + to_string(expires / 1ms * 1000000); }
         if no_wait { body = body + ",\"no_wait\":true"; }
         body = body + "}";
         self.pull_no = self.pull_no + 1;
@@ -269,8 +269,8 @@ locus JsPuller {
         ) or raise;
         self.pulling = true;
         self.left = n;
-        let wait_ms = if expires_ms > 0 { expires_ms } else { 0 };
-        self.deadline = std::time::monotonic() + (wait_ms + 2000) * 1ms;
+        let wait = if expires > 0ns { expires } else { 0ns };
+        self.deadline = std::time::monotonic() + wait + 2s;
     }
 
     /// Whether to fetch again: no pull is open (its batch came, or the

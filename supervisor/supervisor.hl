@@ -7,15 +7,16 @@ locus Supervisor {
         /// ChildSpec's `policy` downgrades the response.
         strategy: SupStrategy;
 
-        // max_restarts / window_seconds — Erlang-style intensity gate.
+        // max_restarts / window — Erlang-style intensity gate.
         // If more than `max_restarts` child failures occur within
-        // `window_seconds`, the supervisor itself escalates via
+        // `window`, the supervisor itself escalates via
         // bubble(err) instead of continuing to restart.
-        /// Failures permitted within `window_seconds` before the supervisor
+        /// Failures permitted within `window` before the supervisor
         /// bubbles; defaults to Erlang OTP's 3-in-60s.
         max_restarts: Int = 3;
-        /// Length of the restart-intensity window in seconds.
-        window_seconds: Int = 60;
+        /// Length of the restart-intensity window (native Duration; 60s
+        /// matches Erlang OTP's MaxT default).
+        window: Duration = 60s;
 
         // Internal restart-window bookkeeping.
         restart_count: Int = 0;
@@ -160,22 +161,21 @@ locus Supervisor {
     //
     // Semantics:
     //   - If no window is open (has_window is false) or the current
-    //     monotonic reading is more than window_seconds past
+    //     monotonic reading is more than `window` past
     //     window_start, open a fresh window starting now and count
     //     this failure as the first.
     //   - Otherwise increment the existing window's count and compare
     //     to max_restarts.
     //
     // Timer state is a native Duration (std::time::monotonic), so the
-    // window age is a Duration subtraction compared against
-    // `window_seconds * 1s` — no Int nanosecond arithmetic.
+    // window age is a Duration subtraction compared against the native
+    // `window` param — no Int nanosecond arithmetic.
     /// Erlang-style restart-intensity gate: opens a fresh window when none is
     /// open or the last expired, else increments the count; false when the
     /// window's count exceeds `max_restarts` (the caller should bubble).
     fn intensity_check() -> Bool {
         let now = std::time::monotonic();
-        let window = self.window_seconds * 1s;
-        if !self.has_window || (now - self.window_start) > window {
+        if !self.has_window || (now - self.window_start) > self.window {
             // Fresh window — open it at the current monotonic
             // reading and count this failure as the first.
             self.window_start = now;
@@ -240,7 +240,7 @@ locus Supervisor {
             if !self.intensity_check() {
                 println("supervisor: intensity exceeded (",
                     self.restart_count, " > ", self.max_restarts,
-                    " in ", self.window_seconds, "s) — bubbling");
+                    " in ", self.window / 1s, "s) — bubbling");
                 bubble(err);
             } else {
                 self.route_by_strategy(c, err);
@@ -310,5 +310,5 @@ locus Supervisor {
 
 // The restart-window arithmetic reads `std::time::monotonic()` as a
 // native Duration and compares Duration against Duration
-// (`now - window_start > window_seconds * 1s`); no pond shim and no
+// (`now - window_start > self.window`); no pond shim and no
 // Int-nanosecond arithmetic.

@@ -3,8 +3,8 @@
 Opens a real `pq::PgConn`, authenticates, runs a query, prints the
 result. Covers both auth paths:
 
-- **SCRAM-SHA-256** — when a password is supplied.
-- **trust** — when the password is empty.
+- **SCRAM-SHA-256** — when the sealed credential is `ready()`.
+- **trust** — when it is not (no password is presented).
 
 This is the live gate for the SCRAM work (the offline crypto/codec is
 covered by `pq/tests/scram_test.hl` + `pq/tests/wire_test.hl`). It is
@@ -69,29 +69,35 @@ Q="SELECT 'ok' AS msg, current_user AS usr"
 
 # --- TLS + SCRAM (:55435) ---
 # require + correct pw -> OPEN OK tls=true + row
-./pgwire-roundtrip 127.0.0.1 55435 postgres testpass postgres "$Q" require
+export POND_PG_PASSWORD=testpass
+./pgwire-roundtrip 127.0.0.1 55435 postgres POND_PG_PASSWORD postgres "$Q" require
 # require + wrong pw -> clean auth_failed (over TLS), fast
-./pgwire-roundtrip 127.0.0.1 55435 postgres WRONGPW postgres "$Q" require
+POND_PG_PASSWORD=WRONGPW ./pgwire-roundtrip 127.0.0.1 55435 postgres POND_PG_PASSWORD postgres "$Q" require
 # verify-full vs self-signed CA -> clean tls handshake failure, fast
-./pgwire-roundtrip localhost 55435 postgres testpass postgres "$Q" verify-full
+./pgwire-roundtrip localhost 55435 postgres POND_PG_PASSWORD postgres "$Q" verify-full
 # PgPool over TLS: 3 conns, 4 round-robin queries
-./pgwire-roundtrip 127.0.0.1 55435 postgres testpass postgres "$Q" require pool
+./pgwire-roundtrip 127.0.0.1 55435 postgres POND_PG_PASSWORD postgres "$Q" require pool
 
 # --- plaintext SCRAM (:55433) ---
 # prefer  -> plaintext fallback ('N'), OPEN OK tls=false + row
-./pgwire-roundtrip 127.0.0.1 55433 postgres testpass postgres "$Q" prefer
+./pgwire-roundtrip 127.0.0.1 55433 postgres POND_PG_PASSWORD postgres "$Q" prefer
 # require -> fail closed (no downgrade), fast
-./pgwire-roundtrip 127.0.0.1 55433 postgres testpass postgres "$Q" require
+./pgwire-roundtrip 127.0.0.1 55433 postgres POND_PG_PASSWORD postgres "$Q" require
 # disable -> no SSLRequest, OPEN OK tls=false + row
-./pgwire-roundtrip 127.0.0.1 55433 postgres testpass postgres "$Q" disable
+./pgwire-roundtrip 127.0.0.1 55433 postgres POND_PG_PASSWORD postgres "$Q" disable
 
 # --- trust regression (:55434) ---
+# an empty credential name: the credential is not ready, so no password
 ./pgwire-roundtrip 127.0.0.1 55434 postgres "" postgres "$Q" prefer
 ```
 
-`argv`: `[host] [port] [user] [password] [database] [sql] [sslmode] [mode]`.
-`sslmode` defaults to `prefer`; `mode` is `conn` (default) or `pool`.
-With no args it defaults to the plaintext SCRAM container above.
+`argv`: `[host] [port] [user] [credential] [database] [sql] [sslmode] [mode]`.
+`credential` is the NAME of the environment variable (or a `std::secret`
+vault entry) the sealed `std::secret::Credential` reads the password from
+(`env_var:`) — the password itself is never an argv String. `sslmode` is
+one of `disable` | `prefer` (default) | `require` | `verify-full`
+(parsed into `pq::SslMode`); `mode` is `conn` (default) or `pool`. With no
+args it defaults to the plaintext SCRAM container above.
 
 Clean up:
 

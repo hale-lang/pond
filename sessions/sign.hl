@@ -1,102 +1,63 @@
 // pond/sessions — sign / verify free fns.
 //
-// `sign_cookie` and `verify_cookie` are the load-bearing free fns:
-// they own the HMAC-SHA256 step and the cookie wire shape. The
-// `SessionStore` locus delegates to them so a consumer that wants
-// to keep state outside the locus (CLI tool, batch job, test
-// harness) can still produce / verify cookies without a Store
-// instance.
+// `sign_payload` and `verify_cookie` are the load-bearing free fns:
+// they own the HMAC-SHA256 step (through a sealed
+// `std::secret::Signer`, so the key never reaches this lib's code) and
+// the cookie wire shape. The `SessionStore` locus delegates to them so
+// a consumer that wants to keep state outside the locus (CLI tool,
+// batch job, test harness) can still produce / verify cookies without
+// a Store instance.
 //
-// Per the two-channel rule the *locus methods* `read` / `write`
-// in store.hl cannot declare `fallible(SessionError)` — but the
-// free fns below CAN, and they expose the canonical
-// fallible(SessionError) surface this lib's consumers will
-// address with `or` clauses.
+// Per the two-channel rule the *locus methods* `read` / `write` in
+// store.hl cannot declare `fallible(SessionError)` — but the free fns
+// below CAN, and they expose the canonical fallible(SessionError)
+// surface this lib's consumers will address with `or` clauses.
 //
-// Catalog pattern 6 (free fn). The whole verify path is one
-// long fallible computation, so a single fn body is the right
-// granularity.
+// Catalog pattern 6 (free fn). The whole verify path is one long
+// fallible computation, so a single fn body is the right granularity.
 
-import "../crypto" as crypto;
-
-// Constant-time signing — produces the cookie *value* (the part
-// after `Name=`). Caller wraps it in the full Set-Cookie header
-// with the desired path / max-age / flags. `now_seconds` is
-// passed in (rather than read inside) so tests can drive a
-// deterministic clock and so signing is a pure transformation.
-/// Sign a Session with a raw HMAC secret and return the cookie value
-/// (the part after `Name=`), stamped with `now_seconds + ttl_seconds`.
-fn sign_payload(
-    secret: Bytes,
-    s: Session,
-    now_seconds: Int,
-    ttl_seconds: Int
-) -> String {
-    let expires_at = now_seconds + ttl_seconds;
-    let payload = __build_payload(s, expires_at);
-    let mac = crypto::hmac_sha256(secret, payload);
-    return encode_cookie_value(payload, mac);
-}
-
-// Sign a Session with a sealed `std::secret::Signer` (zero-reveal
-// HMAC-SHA256): the key never reaches this lib's code. Wire format is
-// identical to `sign_payload`, so the cookie verifies under `secret: k`
-// when the signer names the same key.
+// Constant-time signing — produces the cookie *value* (the part after
+// `Name=`). Caller wraps it in the full Set-Cookie header with the
+// desired path / max-age / flags. `now` and `ttl` are passed in (rather
+// than read inside) so tests can drive a deterministic clock and so
+// signing is a pure transformation.
 /// Sign a Session with a sealed `std::secret::Signer` (zero-reveal
-/// HMAC); same wire format as `sign_payload`.
-fn sign_payload_signed(
+/// HMAC-SHA256) and return the cookie value (the part after `Name=`),
+/// stamped with `unix(now) + ttl / 1s`.
+fn sign_payload(
     signer: std::secret::Signer,
     s: Session,
-    now_seconds: Int,
-    ttl_seconds: Int
+    now: Time,
+    ttl: Duration
 ) -> String {
-    let expires_at = now_seconds + ttl_seconds;
+    let expires_at = std::time::unix(now) + ttl / 1s;
     let payload = __build_payload(s, expires_at);
     let mac = signer.sign(payload);
     return encode_cookie_value(payload, mac);
 }
 
-// Verify a `Cookie:`-header value and return the Session that
-// signed it. Failure modes (each yields a typed SessionError
-// the caller addresses via `or`):
+// Verify a `Cookie:`-header value and return the Session that signed
+// it. Failure modes (each yields a typed SessionError the caller
+// addresses via `or`):
 //
 //   - "missing"   — no `session=` pair in the header
 //   - "malformed" — present but not <b64>.<b64> shape
-//   - "tampered"  — HMAC doesn't match (constant-time compare)
-//   - "expired"   — payload's deadline is past `now_seconds`
+//   - "tampered"  — HMAC doesn't match (signer.verify)
+//   - "expired"   — payload's deadline is past `now`
 //
-// The verify path is constant-time on the HMAC compare via
-// `crypto::constant_time_eq` — a successful forgery attempt
-// can't be distinguished from an unsuccessful one by timing.
-/// Verify a Cookie header value and return the Session it signed;
-/// fails missing / malformed / tampered / expired.
+// The key is never revealed: verification is `signer.verify(payload,
+// mac)` inside the sealed signer, which compares in constant time.
+/// Verify a Cookie header value against a sealed `std::secret::Signer`
+/// and return the Session it signed; fails missing / malformed /
+/// tampered / expired.
 fn verify_cookie(
-    secret: Bytes,
-    cookie_header: String,
-    now_seconds: Int
-) -> Session fallible(SessionError) {
-    let parts = __cookie_parts(cookie_header) or raise;
-    // Recompute HMAC over the received payload and compare in
-    // constant time against the received mac.
-    let expected = crypto::hmac_sha256(secret, parts.payload);
-    let equal = crypto::constant_time_eq(expected, parts.mac);
-    return __finish_verify(parts.payload, equal, now_seconds) or raise;
-}
-
-// Same as `verify_cookie`, verified by a sealed `std::secret::Signer`:
-// the key is never revealed, and the cookie shape is identical to the
-// raw-secret path (a cookie signed under either verifies under the
-// other when they name the same key).
-/// Verify a Cookie header value against a sealed `std::secret::Signer`;
-/// same failure kinds as `verify_cookie`.
-fn verify_cookie_with(
     signer: std::secret::Signer,
     cookie_header: String,
-    now_seconds: Int
+    now: Time
 ) -> Session fallible(SessionError) {
     let parts = __cookie_parts(cookie_header) or raise;
     let equal = signer.verify(parts.payload, parts.mac);
-    return __finish_verify(parts.payload, equal, now_seconds) or raise;
+    return __finish_verify(parts.payload, equal, std::time::unix(now)) or raise;
 }
 
 // Split a `Cookie:` header into the payload + mac halves. Fails
@@ -114,9 +75,8 @@ fn __cookie_parts(cookie_header: String) -> CookieParts fallible(SessionError) {
     return parts;
 }
 
-// The post-authentication half of verify, shared by the raw-secret and
-// the sealed-signer paths: `mac_ok` is the caller's verdict on whether
-// the mac authenticates the payload bytes.
+// The post-authentication half of verify: `mac_ok` is the caller's
+// verdict on whether the mac authenticates the payload bytes.
 fn __finish_verify(
     payload: Bytes,
     mac_ok: Bool,

@@ -17,7 +17,7 @@ topic Lost {
 
 main locus App {
     params {
-        fake: nats::NatsFake = nats::NatsFake { ack: false, ack_window_ms: 0 };
+        fake: nats::NatsFake = nats::NatsFake { ack: false, ack_window: 0s };
         why: String = "";
     }
     // pinned: the control collapses it (see fake_audit_test)

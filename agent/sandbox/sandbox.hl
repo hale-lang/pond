@@ -3,7 +3,7 @@
 // CONTRACTS.md § pond/agent/sandbox/ declares:
 //
 //   locus Sandbox {
-//       params { runtime: String = "python3"; timeout_ms: Int = 30000;
+//       params { runtime: String = "python3"; timeout: Duration = 30s;
 //                memory_limit_mb: Int = 512; }
 //       fn run_code(code: String) -> SandboxResult fallible(SandboxError);
 //       fn run_file(path: String) -> SandboxResult fallible(SandboxError);
@@ -24,7 +24,7 @@
 // invoke `run_file`, and clean up via `std::io::fs::unlink`
 // on a best-effort basis. `memory_limit_mb` is a documented
 // no-op (no rlimit hook on the upstream surface yet);
-// `timeout_ms` likewise isn't enforced because
+// `timeout` likewise isn't enforced because
 // std::process::run has no wall-clock cutoff — see
 // FRICTION.log.
 
@@ -41,7 +41,7 @@ import "../../subprocess" as sub;
 // `runtime` is the interpreter / runtime binary (e.g. "python3",
 // "node", "ruby"). It must resolve via the inherited PATH; an
 // absolute path is recommended in production.
-// `timeout_ms` is RESERVED — no upstream wall-clock cutoff yet,
+// `timeout` is RESERVED — no upstream wall-clock cutoff yet,
 // so the field is plumbed for forward compat but currently a
 // no-op (FRICTION.log).
 // `memory_limit_mb` is RESERVED — no rlimit hook on the upstream
@@ -52,14 +52,14 @@ import "../../subprocess" as sub;
 /// state lives on the SandboxResult return value, not on self.
 ///
 /// `runtime` is the interpreter / runtime binary (e.g. "python3",
-/// "node", "ruby") resolved via PATH. `timeout_ms` and
+/// "node", "ruby") resolved via PATH. `timeout` and
 /// `memory_limit_mb` are RESERVED no-ops at v1 (FRICTION.log).
 locus Sandbox {
     params {
         /// Interpreter / runtime binary run on the code file (e.g. "python3").
         runtime: String = "python3";
-        /// Reserved wall-clock limit in ms (no upstream cutoff yet; no-op).
-        timeout_ms: Int = 30000;
+        /// Reserved wall-clock limit (native Duration; no upstream cutoff yet; no-op).
+        timeout: Duration = 30s;
         /// Reserved memory limit in MB (no rlimit hook yet; no-op).
         memory_limit_mb: Int = 512;
     }
@@ -70,14 +70,14 @@ locus Sandbox {
         // Placeholder so the body isn't empty (empty lifecycle
         // bodies parse-fail per spec/styleguide.md § Current
         // language gaps).
-        let _ = self.timeout_ms;
+        let _ = self.timeout;
     }
 
     dissolve() {
         // No resources to release — child processes are owned
         // by the per-call sub::spawn invocation which already
         // reaps before returning.
-        let _ = self.timeout_ms;
+        let _ = self.timeout;
     }
 
     /// Write `code` to a temp file, invoke the runtime on it, capture

@@ -7,7 +7,7 @@
 //   - nonexistent runtime binary -> SandboxError kind
 //     "spawn_failed" on the value channel
 //
-// timeout_ms / memory_limit_mb are documented no-ops (FRICTION.log
+// timeout / memory_limit_mb are documented no-ops (FRICTION.log
 // § pond/agent/sandbox) so there is nothing to assert about them.
 //
 // Run:  hale test agent/sandbox/
@@ -28,7 +28,7 @@ fn err_result(e: sandbox::SandboxError) -> sandbox::SandboxResult {
 fn main() {
     let sb = sandbox::Sandbox {
         runtime: "/usr/bin/python3",
-        timeout_ms: 5000,
+        timeout: 5s,
         memory_limit_mb: 256,
     };
 
@@ -50,7 +50,7 @@ fn main() {
     // ---- error path: nonexistent runtime binary ----
     let dead = sandbox::Sandbox {
         runtime: "/nonexistent/pond_test_runtime",
-        timeout_ms: 1000,
+        timeout: 1s,
         memory_limit_mb: 64,
     };
     let bad = dead.run_code("print(1)") or err_result(err);

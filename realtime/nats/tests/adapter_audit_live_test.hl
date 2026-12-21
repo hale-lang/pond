@@ -24,8 +24,8 @@ main locus App {
         conn: nats::NatsConn = nats::NatsConn {
             url: std::env::var("NATS_URL"),
             jetstream: true,
-            ack_window_ms: 500,
-            run_for_ms: 5000,
+            ack_window: 500ms,
+            run_for: 5s,
         };
         failed: Bool = false;
         why: String = "";

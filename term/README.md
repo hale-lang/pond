@@ -65,7 +65,7 @@ fn is_tty(fd: Int) -> Bool;
 fn width() -> Int;                           // 0 when not a tty
 fn height() -> Int;
 fn write_raw(s: String) -> Int;              // single write(2), bypasses _IOLBF
-fn read_byte(timeout_ms: Int) -> Int;        // 0..255 byte / -1 timeout / -2 EOF
+fn read_byte(timeout: Duration) -> Int;      // 0..255 byte / -1 timeout / -2 EOF
 locus RawMode {                              // birth enables, dissolve restores
     fn is_active() -> Bool;
 }
@@ -90,7 +90,7 @@ fn main() {
 
 Console is the upgrade for the stdout lane `std::log` doesn't
 cover — your program's own output. The two sinks compose:
-`logfmt::ConsoleSink` colors what Loggers publish on `log.**`,
+`std::log::ConsoleSink` colors what Loggers publish on `log.**`,
 `term::Console` colors what the app itself says. Both honor
 NO_COLOR and degrade to clean plain text when piped.
 
@@ -122,7 +122,7 @@ branch on capability.
 fn read_one_key() -> Int {
     let raw = term::RawMode { };          // birth: termios raw
     if !raw.is_active() { return -2; }    // piped stdin — degrade
-    return term::read_byte(5000);
+    return term::read_byte(5s);
     // scope exit → dissolve → termios restored
 }
 ```

@@ -23,9 +23,9 @@
 locus NatsFake {
     params {
         // false: nothing is acknowledged, so the audit fires once a
-        // message is older than `ack_window_ms`
+        // message is older than `ack_window`
         ack: Bool = true;
-        ack_window_ms: Int = 10000;
+        ack_window: Duration = 10s;
         // how many of the latest messages `log` keeps
         keep: Int = 1000;
         // as NatsConn's: injected subjects under it go out on NatsInbound
@@ -88,12 +88,12 @@ locus NatsFake {
     /// runs it on each send; call it to check with no traffic.
     fn audit() fallible(ClosureViolation) {
         if self.oldest_unacked_ns == 0 { return; }
-        if std::time::monotonic_ns() - self.oldest_unacked_ns < self.ack_window_ms * 1000000 {
+        if std::time::monotonic_ns() - self.oldest_unacked_ns < self.ack_window / 1ms * 1000000 {
             return;
         }
         self.note(
             "message " + to_string(self.oldest_unacked_id) + " on " + self.oldest_unacked_subject
-                + " unacknowledged after " + to_string(self.ack_window_ms)
+                + " unacknowledged after " + to_string(self.ack_window / 1ms)
                 + " ms: no acknowledgement",
         );
         violate delivery;

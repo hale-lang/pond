@@ -6,13 +6,15 @@ Suggested import alias: **`sess`**
 import "vendor/pond/sessions" as sess;
 ```
 
-Stateless, signed, cookie-based sessions. The server holds one
-secret; every cookie is `session=<base64(payload)>.<base64(hmac)>`,
-verified per-request via HMAC-SHA256. No server-side session table,
+Stateless, signed, cookie-based sessions. The server holds one sealed
+`std::secret::Signer`; every cookie is
+`session=<base64(payload)>.<base64(hmac)>`, verified per-request via
+HMAC-SHA256 inside the sealed signer. No server-side session table,
 no Redis, no sticky load balancing — the cookie *is* the state.
 
-Depends on [`pond/crypto`](../crypto/) (`hmac_sha256` +
-`constant_time_eq`).
+The HMAC key is never a raw `Bytes` field: the signer names a source
+(`key_file:` / `env_var:`), never the key bytes. No dependency on
+`pond/crypto` — the stdlib `std::secret` signer owns the HMAC.
 
 ## Surface
 
@@ -20,60 +22,49 @@ Depends on [`pond/crypto`](../crypto/) (`hmac_sha256` +
 type Session       { id, data }                   // pure data
 type SessionError  { kind }                       // fallible payload
 
-locus SessionStore {
+@sealed locus SessionStore {
     params {
-        secret: Bytes;
-        ttl_seconds: Int = 86400;
-        // additive (2026-12-21): sealed std::secret::Signer; when
-        // ready() it signs/verifies in place of `secret`, never
-        // revealing the key. Same wire format.
         signer: std::secret::Signer = std::secret::Signer { };
+        ttl: Duration = 24h;
     }
-    fn read(cookie_header) -> Session fallible(SessionError)
+    fn read(cookie_header: String) -> Session fallible(SessionError)
     fn write(s)            -> String      // Set-Cookie value
     fn invalidate(id)      -> String      // clearing Set-Cookie value
 }
 
-// Public free-fn surface. Cross-seed non-fallible calls lower
-// directly post-A3 (hale f9068fa) — no namespace-lotus
-// indirection required.
-fn sign_payload(secret, session, now_seconds, ttl_seconds) -> String;
-fn sign_payload_signed(signer, session, now_seconds, ttl_seconds) -> String;
+// Public free-fn surface.
+fn sign_payload(signer: std::secret::Signer, s: Session, now: Time, ttl: Duration) -> String;
 fn get_value(s, key)         -> String;                // "" if absent
 fn set_value(s, key, val)    -> Session;               // pure
-fn now_seconds()             -> Int;                   // monotonic clock
+fn now_seconds()             -> Int;                   // wall-clock seconds
 fn encode_cookie_value(payload, mac)   -> String;
 fn extract_session_cookie(cookie_header) -> String;
 
 // Fallible free fns — canonical verify surface; consumers
 // address the failure with `or` directly.
-fn verify_cookie(secret, cookie_header, now_seconds)
-    -> Session fallible(SessionError);
-fn verify_cookie_with(signer, cookie_header, now_seconds)
+fn verify_cookie(signer: std::secret::Signer, cookie_header: String, now: Time)
     -> Session fallible(SessionError);
 ```
+
+`SessionStore` is `@sealed`: its params (`signer`, `ttl`) are read only
+from inside its own methods. A default `Signer { }` is fail-closed —
+`read` fails `"tampered"` rather than verifying under an empty key.
 
 ## Sealed signer (zero-reveal HMAC)
 
-`SessionStore.signer` takes a `std::secret::Signer` — the name of a
-source (`key_file:`, `env_var:`), never the key bytes. When it is
-`ready()`, `write` signs with `signer.sign(payload)` and `read`
-verifies with `signer.verify(payload, mac)`: the HMAC key never
-leaves the sealed signer, and the wire format is byte-identical to
-the raw-`secret` path, so a cookie signed under a signer verifies
-under `secret: k` (and the reverse) when both name the same key.
+`sign_payload` / `verify_cookie` take a `std::secret::Signer` — the
+name of a source (`key_file:`, `env_var:`), never the key bytes.
+`sign_payload` calls `signer.sign(payload)`; `verify_cookie` calls
+`signer.verify(payload, mac)`. The HMAC key never leaves the sealed
+signer.
 
 ```hale
+let signer = std::secret::Signer { key_file: "/etc/app/session.key" };
 let store = sess::SessionStore {
-    signer: std::secret::Signer { key_file: "/etc/app/session.key" },
-    ttl_seconds: 3600,
+    signer: signer,
+    ttl: 1h,
 };
 ```
-
-With `signer` unset (the default `Signer { }`, `ready() == false`)
-the store uses `secret: Bytes` exactly as before. An unavailable
-source is fail-closed: `ready()` is false, so the store falls back
-to `secret` rather than signing under an empty key.
 
 `Session.data` is a tab-separated `k1=v1\tk2=v2\t...` packed
 block. Use `get_value` / `set_value` rather than touching the
@@ -85,12 +76,11 @@ field directly — the codec is the same family as
 
 ```hale
 import "vendor/pond/sessions" as sess;
-import "vendor/pond/crypto"  as crypto;
 
 locus Routes {
     params {
-        // One SessionStore shared across every request. The
-        // secret is loaded once at boot (in main).
+        // One SessionStore shared across every request. The signer
+        // is loaded once at boot (in main).
         sessions: sess::SessionStore;
     }
     fn handle(req: std::http::Request) -> std::http::Response {
@@ -129,17 +119,14 @@ locus Routes {
 }
 
 fn main() {
-    // Load the secret from an env var; production deploys would
-    // route through a KMS instead.
-    let secret_hex = std::env::var("SESSION_SECRET");
-    let secret     = crypto::hex_decode(secret_hex) or raise;
-
+    // The signer names a key file; production deploys would route
+    // through a KMS instead.
     std::http::Server {
         port:    8080,
         handler: Routes {
             sessions: sess::SessionStore {
-                secret:      secret,
-                ttl_seconds: 3600
+                signer: std::secret::Signer { env_var: "SESSION_KEY_FILE" },
+                ttl:    1h
             }
         }
     };
@@ -155,8 +142,8 @@ session=<base64(payload)>.<base64(hmac)>
 `payload` is UTF-8 bytes of `<id>\t<expires_at>\t<data>`. `hmac`
 is HMAC-SHA256(secret, payload). Both halves are base64-encoded
 with `std::text::base64::encode`. Verification recomputes the
-HMAC, compares against the received mac in constant time
-(`crypto::constant_time_eq`), then checks the expiry stamp.
+HMAC inside the sealed signer (`signer.verify(payload, mac)`),
+then checks the expiry stamp against `std::time::unix(now)`.
 
 ## Error shape
 
@@ -164,7 +151,7 @@ HMAC, compares against the received mac in constant time
 
 - `"missing"`   — no `session=` cookie in the request's `Cookie:` header.
 - `"malformed"` — present but not `<b64>.<b64>`, or empty after decode.
-- `"tampered"` — HMAC mismatch (constant-time compare failed).
+- `"tampered"` — HMAC mismatch (signer.verify failed), or an unset signer.
 - `"expired"`  — payload's TTL deadline is in the past.
 
 Both the free fn `verify_cookie` and the `SessionStore.read`
@@ -176,14 +163,13 @@ workaround is gone).
 
 - None on the fallibility surface — `SessionStore.read` carries
   `-> Session fallible(SessionError)` per the contract. The
-  companion free fn `verify_cookie(secret, header, now)` stays
+  companion free fn `verify_cookie(signer, header, now)` stays
   available for callers that prefer not to instantiate the
   locus.
 
-- TTL uses `std::time::monotonic()` (process-local) because the
-  v1 stdlib has no wall-clock `time::now()`. Cookies don't
-  survive a process restart for expiry-comparison purposes —
-  flagged in `FRICTION.log`.
+- Session expiry uses wall-clock `std::time::current()` (so cookies
+  survive a process restart); `now_seconds()` remains as the
+  wall-clock int helper.
 
 ## Building
 

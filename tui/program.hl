@@ -59,7 +59,8 @@ locus Program {
     params {
         /// Required — the user's model locus satisfying App.
         app: App;
-        /// Target frames per second (input poll budget = 1000 / fps).
+        /// Target frames per second (input poll budget = 1000ms / fps,
+        /// a native Duration).
         fps: Int = 30;
         /// Enable SGR mouse reporting.
         mouse: Bool = false;
@@ -98,10 +99,10 @@ locus Program {
 
     run() {
         self.app.init(self.screen);
-        let mut budget = 1000 / self.fps;
-        if budget < 1 { budget = 1; }
+        let mut budget_ms = 1000 / self.fps;
+        if budget_ms < 1 { budget_ms = 1; }
         while !self.quit {
-            let e = next_event(budget);
+            let e = next_event(budget_ms * 1ms);
             if e.kind == "eof" { self.quit = true; }
             if e.kind == "key" || e.kind == "mouse" || e.kind == "paste" {
                 if self.app.update(e, self.screen) { self.quit = true; }

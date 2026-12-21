@@ -46,6 +46,10 @@ import "../_util/rowbuf" as rb;
 //
 //     <id>\t<parent_id>\t<name>\t<start_ns>\t<end_ns>\t<attrs>\n
 //
+// The buffers pack each monotonic reading as whole nanoseconds
+// (`monotonic() / 1ns`) because rows are strings; the public `Span`
+// record carries native Duration values.
+//
 // Lookups are linear scans over the buffer — fine for trace
 // budgets typical of a single request (~10s of spans). When a
 // workload pushes against this, the @form(hashmap) flip is the
@@ -62,11 +66,9 @@ import "../_util/rowbuf" as rb;
 
 // =====================================================================
 // Transport: the stdlib client (`std::http::post`) since
-// 2026-08-04 — the old `pond/http/client` transport was promoted
-// upstream in hale v0.11.4, so `export_otlp` needs no cross-lib
-// import and a consumer vendors `pond/tracing` (plus `_util`)
-// without `pond/http`. (Historical note: the old re-export
-// barrier is about naming, not resolution.)
+// 2026-08-04 — the stdlib client is the transport, so `export_otlp`
+// needs no cross-lib import and a consumer vendors `pond/tracing`
+// (plus `_util`) alone.
 // =====================================================================
 
 // =====================================================================
@@ -108,11 +110,10 @@ locus Tracer {
         let id_str = to_string(self.next_id);
         self.next_id = self.next_id + 1;
 
-        // Native monotonic nanosecond reading (Int) — the same clock
-        // `std::time::monotonic()` reads, without the Duration →
-        // string → Int round-trip the retired _util/duration_int shim
-        // needed. Span.start_ns stays Int per CONTRACTS.md.
-        let start_ns = std::time::monotonic_ns();
+        // Native monotonic Duration reading — `Span.start` carries the
+        // Duration; the packed row stores whole nanoseconds because
+        // rows are strings.
+        let start_ns = std::time::monotonic() / 1ns;
 
         // Append one row to open_buf.
         self.open_buf = self.open_buf
@@ -134,7 +135,7 @@ locus Tracer {
             let _ = id.id;
         } else {
             let rows = rb::RowBuf { };
-            let end_ns = std::time::monotonic_ns();
+            let end_ns = std::time::monotonic() / 1ns;
 
             // Parse the row's fields. Order: id, parent, name,
             // start_ns, attrs.
@@ -162,8 +163,8 @@ locus Tracer {
                 id: SpanId { id: id.id },
                 parent: SpanId { id: parent_id },
                 name: name,
-                start_ns: start_ns,
-                end_ns: end_ns,
+                start: start_ns * 1ns,
+                end: end_ns * 1ns,
                 attrs: attrs,
             };
             SpanCompleted <- span;
@@ -268,18 +269,16 @@ locus Tracer {
 // leading-field row deletion (formerly `__remove_row`) live in
 // pond/_util/rowbuf; call sites use the `rb` alias declared at the top
 // of this file. Timestamps come straight from the stdlib:
-// `std::time::monotonic_ns()` returns the monotonic clock reading as
-// Int nanoseconds, so the retired pond/_util/duration_int Duration →
-// Int shim is no longer imported here (2026-12-21).
+// `std::time::monotonic()` returns the monotonic clock reading as a
+// native Duration, which the public `Span` record carries directly.
 
 // __raise_transport — translate the transport's std::http::HttpError
 // into this lib's TraceError and raise. Always fails; the
 // std::http::ClientResponse success type only satisfies the typechecker so
 // the helper slots into export_otlp's or-chain
 // (`or __raise_transport(err, endpoint)` — the handler's own
-// failure propagates implicitly since hale 400ac68), the same
-// payload-translation idiom pond/http/client's __raise_connect
-// uses.
+// failure propagates implicitly since hale 400ac68): the
+// payload-translation idiom for a cross-payload re-raise.
 fn __raise_transport(
     e: std::http::HttpError,
     endpoint: String
@@ -330,6 +329,8 @@ fn __build_otlp_json(service_name: String, completed_buf: String) -> String {
             let attrs = rows.nth_field(row, 5);
             let start_ns = std::str::parse_int(start_str) or 0;
             let end_ns = std::str::parse_int(end_str) or 0;
+            // (the buffer rows are whole nanoseconds; Duration spans
+            // convert via `s.start / 1ns` at this export boundary)
 
             // string_field (quoted + escaped), NOT the raw `field`
             // — `field` emits the value as raw wire bytes, which

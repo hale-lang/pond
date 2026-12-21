@@ -2,8 +2,10 @@
 //
 // `PgConn` structurally satisfies `pond/db::DbDriver` (F.20): a
 // pure-Hale postgres backend, no FFI. Built for the refstore
-// relational store. Auth: trust + SCRAM-SHA-256 (the `password`
-// param; crypto core in scram.hl, framing in wire.hl). Query:
+// relational store. Auth: trust (an unready credential, no password)
+// + SCRAM-SHA-256 (the sealed `credential` param, a
+// std::secret::Credential; crypto core in scram.hl, framing in
+// wire.hl). Query:
 // simple-query protocol (text results). See wire.hl for the codec;
 // extended query (binary params/results) is a follow-up.
 //
@@ -70,30 +72,27 @@ locus PgConn {
         port: Int = 5432;
         /// Startup user name.
         user: String = "postgres";
-        // password — used ONLY by the open() handshake when the server
-        // requests SCRAM-SHA-256 (AuthenticationSASL). Empty = trust
-        // auth (the server sends AuthenticationOk with no challenge).
-        /// SCRAM password for the open() handshake ("" = trust auth).
-        password: String = "";
-        // vault — the name of a `std::secret` vault entry holding the
-        // password, presented instead of `password` when set: revealed
-        // into the SCRAM exchange's `@secret` parameter in the one
-        // statement that uses it, never held here. Like `password`, not
-        // consulted when the server asks for none (trust).
-        /// Name of a std::secret vault entry holding the password,
-        /// preferred over `password` when set.
-        vault: String = "";
+        // credential — the SCRAM password, sealed: a `std::secret::Credential`
+        // naming where it comes from (`env_var:`, `vault:`) and revealed only
+        // into the SCRAM exchange's `@secret` parameter, in the statement
+        // that names it, never held as a String here. Not `ready()` leaves
+        // the password empty, which is trust auth (the server sends
+        // AuthenticationOk with no challenge) — or a refusal where it asks.
+        /// Sealed SCRAM credential (std::secret::Credential); not ready
+        /// leaves the password empty, which is trust auth.
+        credential: std::secret::Credential = std::secret::Credential { };
         /// Startup database name.
         database: String = "postgres";
 
-        // sslmode — TLS negotiation policy (caller-facing). One of
-        // "disable" | "prefer" | "require" | "verify-full" (see wire.hl
-        // for semantics). DEFAULT "prefer": opportunistic TLS with a
-        // plaintext fallback, so every existing plaintext-only call site
-        // keeps working while TLS-capable servers get encryption for
-        // free. Validated at open(); an unknown value is rejected.
-        /// TLS policy: disable | prefer (default) | require | verify-full.
-        sslmode: String = "prefer";
+        // sslmode — TLS negotiation policy (caller-facing), the SslMode
+        // enum (wire.hl): Disable | Prefer | Require | VerifyFull, the
+        // wire spellings disable|prefer|require|verify-full. DEFAULT
+        // Prefer: opportunistic TLS with a plaintext fallback, so a
+        // plaintext-only call site keeps working while a TLS-capable
+        // server gets encryption for free. An enum, so an unknown value
+        // cannot be built at all.
+        /// TLS policy (SslMode): Prefer by default.
+        sslmode: SslMode = SslMode::Prefer;
 
         // tls_options — the TLS the upgrade is made with
         // (std::io::tls::Options): key-exchange groups (hybrid
@@ -106,11 +105,12 @@ locus PgConn {
         /// cert/key, ALPN).
         tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
 
-        // channel_binding — "disable" (default) | "prefer" | "require":
-        // SCRAM-SHA-256-PLUS binding the TLS channel (wire.hl
-        // scram_binding). Validated at open().
-        /// SCRAM channel binding: disable (default) | prefer | require.
-        channel_binding: String = "disable";
+        // channel_binding — the ChannelBinding enum (wire.hl): Disable
+        // (default) | Prefer | Require, the wire spellings
+        // disable|prefer|require: SCRAM-SHA-256-PLUS binding the TLS
+        // channel (wire.hl scram_binding).
+        /// SCRAM channel binding (ChannelBinding): Disable by default.
+        channel_binding: ChannelBinding = ChannelBinding::Disable;
 
         sock: Int = -1;
         connected: Bool = false;
@@ -152,26 +152,47 @@ locus PgConn {
     // still surface the last error after the final try.
     /// Dial the server, run the startup / TLS / SCRAM handshake and read
     /// to the first ReadyForQuery (bounded retries on transient closes).
+    /// The sealed credential is revealed here, in the statement that hands
+    /// it on; not `ready()` opens as trust (no password). A config refusal
+    /// (channel binding without TLS) fails before anything is dialed.
     fn open() -> db::Status {
-        // Reject an unknown sslmode up front — before dialing — so a
-        // typo fails fast with a clear message instead of being silently
-        // coerced to a default. (config errors never enter the retry
-        // loop below.)
-        if !is_valid_sslmode(self.sslmode) {
-            return db::Status { ok: false, err: db::DbError { kind: "config",
-                engine_code: 0, detail: "invalid sslmode '" + self.sslmode
-                    + "' (want disable|prefer|require|verify-full)" } };
+        if self.channel_binding == ChannelBinding::Require
+            && !sslmode_wants_tls(self.sslmode) {
+                return __refuse_binding_without_tls();
+            }
+        if self.credential.ready() {
+            return self.__open_with_secret(self.credential.reveal_text());
         }
-        if !is_valid_channel_binding(self.channel_binding) {
-            return db::Status { ok: false, err: db::DbError { kind: "config",
-                engine_code: 0, detail: "invalid channel_binding '" + self.channel_binding
-                    + "' (want disable|prefer|require)" } };
-        }
-        if self.channel_binding == "require" && !sslmode_wants_tls(self.sslmode) {
-            return db::Status { ok: false, err: db::DbError { kind: "config",
-                engine_code: 0,
-                detail: "channel_binding=require needs TLS, and sslmode=disable never asks for it" } };
-        }
+        return self.__open_trust();
+    }
+
+    /// `open` presenting the password it is given (revealed from the sealed
+    /// credential by the caller: `open` here, or a `PgPool`'s, once per
+    /// pooled connection).
+    fn __open_with_secret(@secret password: String) -> db::Status {
+        if self.channel_binding == ChannelBinding::Require
+            && !sslmode_wants_tls(self.sslmode) {
+                return __refuse_binding_without_tls();
+            }
+        return self.__open_attempts(password);
+    }
+
+    /// `open` with no password: trust auth (the server sends AuthenticationOk
+    /// with no challenge). A server that does ask is refused at the exchange,
+    /// an empty password being the wrong one.
+    fn __open_trust() -> db::Status {
+        if self.channel_binding == ChannelBinding::Require
+            && !sslmode_wants_tls(self.sslmode) {
+                return __refuse_binding_without_tls();
+            }
+        return self.__open_attempts("");
+    }
+
+    // __open_attempts — the retry loop both opens ride: one dial +
+    // StartupMessage + read-to-ReadyForQuery per attempt, bounded, with the
+    // fail-fast kinds short-circuited (is_fail_fast_kind). The password
+    // reaches only the SCRAM exchange, as a `@secret` parameter.
+    fn __open_attempts(@secret password: String) -> db::Status {
         let mut attempt = 0;
         let mut last = db::Status {
             ok: false,
@@ -179,7 +200,7 @@ locus PgConn {
         };
         while attempt < 8 {
             attempt = attempt + 1;
-            let st = self.__open_once();
+            let st = self.__open_once(password);
             if st.ok { return st; }
             last = st;
             // Tear down any half-open connection (a failed handshake left
@@ -213,8 +234,9 @@ locus PgConn {
     }
 
     // __open_once — one dial + StartupMessage + read-to-ReadyForQuery. The
-    // retry policy lives in open(); this is the single-attempt body.
-    fn __open_once() -> db::Status {
+    // retry policy lives in open(); this is the single-attempt body, given
+    // the password to present (empty = trust) as a `@secret` parameter.
+    fn __open_once(@secret password: String) -> db::Status {
         let fd = std::io::tcp::connect(self.host, self.port)
         or __on_connect_fail(err);
         if fd < 0 {
@@ -228,7 +250,7 @@ locus PgConn {
         self.tls = false;
         self.rx_buf.clear();
 
-        // TLS negotiation (STARTTLS-style): unless sslmode == "disable",
+        // TLS negotiation (STARTTLS-style): unless sslmode is Disable,
         // send the SSLRequest preamble over the plaintext fd, read the
         // single-byte reply, and upgrade the fd on 'S'. On success
         // self.sock becomes the TLS handle and self.tls flips true, so
@@ -311,13 +333,13 @@ locus PgConn {
                         + sasl_mechanisms(auth.body, auth.total)
                         + "; pq supports SCRAM-SHA-256 and SCRAM-SHA-256-PLUS)" } };
             }
-            let se = self.__sasl_exchange(binding, cert_hash);
+            let se = self.__sasl_exchange(binding, cert_hash, password);
             if !se.ok {
                 self.connected = false;
                 return db::Status { ok: false, err: db::DbError { kind: se.err_kind,
                     engine_code: 0, detail: se.err_detail } };
             }
-        } else if code == 0 && self.channel_binding == "require" {
+        } else if code == 0 && self.channel_binding == ChannelBinding::Require {
             // authenticated without SCRAM (trust): nothing bound the
             // channel, which require insists on (libpq fails it alike)
             self.connected = false;
@@ -353,7 +375,7 @@ locus PgConn {
     // offline, so this method only has to act on the outcome), and acts:
     //
     //   "upgrade"   — server accepts TLS. upgrade the fd
-    //                 (verify = sslmode=="verify-full"); on success
+    //                 (verify = sslmode_verify: VerifyFull only); on success
     //                 self.sock becomes the TLS handle + self.tls = true.
     //                 On handshake failure WE close the fd (the upgrade
     //                 primitive leaves a caller-owned fd open on failure —
@@ -431,7 +453,7 @@ locus PgConn {
                 self.sock = -1;
                 return db::Status { ok: false, err: db::DbError { kind: "tls",
                     engine_code: 0, detail: "ssl: TLS handshake failed to " + self.host
-                        + " (sslmode=" + self.sslmode + ")"
+                        + " (sslmode=" + SslMode::name(self.sslmode) + ")"
                         + (if len(why) > 0 { ": " + why } else { "" }) } };
             }
             self.sock = handle;
@@ -442,7 +464,7 @@ locus PgConn {
             // prefer: opportunistic — fall back to plaintext. F2(a): make
             // the TLS-stripping observable instead of silent.
             self.tls = false;
-            println("[pq] tls: sslmode=", self.sslmode,
+            println("[pq] tls: sslmode=", SslMode::name(self.sslmode),
                 " negotiated PLAINTEXT (server does not support TLS) host=",
                 self.host, " port=", to_string(self.port));
             return db::Status { ok: true };
@@ -450,7 +472,7 @@ locus PgConn {
         if outcome == "refuse" {
             return db::Status { ok: false, err: db::DbError { kind: "tls",
                 engine_code: 0, detail: "ssl: server does not support TLS but sslmode="
-                    + self.sslmode + " requires it (refusing to downgrade)" } };
+                    + SslMode::name(self.sslmode) + " requires it (refusing to downgrade)" } };
         }
         // "protocol_error"
         return db::Status { ok: false, err: db::DbError { kind: "tls",
@@ -476,96 +498,94 @@ locus PgConn {
     // else here (ErrorResponse, a protocol violation, a bad nonce/
     // signature) is definitive and stays "auth_failed", which open()
     // fail-fasts on via is_fail_fast_kind() (wire.hl).
-    fn __sasl_exchange(binding: String, cert_hash: Bytes) -> __SaslResult {
-        // client-first: gs2 header "n,," + "n=,r=<nonce>". Empty SASL
-        // username — postgres authenticates the StartupMessage user.
-        let nonce = client_nonce();
-        if len(nonce) == 0 {
-            return __SaslResult { ok: false, err_kind: "auth_failed",
-                err_detail: "auth: CSPRNG failed generating SCRAM client nonce" };
-        }
-        let cfb = make_client_first_bare("", nonce);
-        // the channel bound (SCRAM-SHA-256-PLUS, binding "plus") or not
-        // ("y", "n"): wire.hl scram_binding
-        let gs2 = gs2_header_for(binding);
-        let mechanism = if binding == "plus" { "SCRAM-SHA-256-PLUS" } else { "SCRAM-SHA-256" };
-        __send_raw(self.sock, self.tls, build_sasl_initial_as(mechanism, gs2 + cfb));
+    //
+    // `password` is the revealed credential, handed down as a `@secret`
+    // parameter — from open() (PgConn's own, or the pool's for its
+    // connections) — and consumed in the one statement that names it: the
+    // `@secret` parameter of compute_client_final_bound.
+    fn __sasl_exchange(binding: String, cert_hash: Bytes,
+        @secret password: String) -> __SaslResult {
+            // client-first: gs2 header "n,," + "n=,r=<nonce>". Empty SASL
+            // username — postgres authenticates the StartupMessage user.
+            let nonce = client_nonce();
+            if len(nonce) == 0 {
+                return __SaslResult { ok: false, err_kind: "auth_failed",
+                    err_detail: "auth: CSPRNG failed generating SCRAM client nonce" };
+            }
+            let cfb = make_client_first_bare("", nonce);
+            // the channel bound (SCRAM-SHA-256-PLUS, binding "plus") or not
+            // ("y", "n"): wire.hl scram_binding
+            let gs2 = gs2_header_for(binding);
+            let mechanism = if binding == "plus" { "SCRAM-SHA-256-PLUS" } else { "SCRAM-SHA-256" };
+            __send_raw(self.sock, self.tls, build_sasl_initial_as(mechanism, gs2 + cfb));
 
-        // server-first: AuthenticationSASLContinue (code 11).
-        let m2 = self.__read_one_msg();
-        if !m2.ok {
-            return __SaslResult { ok: false, err_kind: sasl_retryable_kind(),
-                err_detail: "auth: " + m2.err };
-        }
-        if m2.mtype == 69 { // 'E' ErrorResponse
-            return __SaslResult { ok: false, err_kind: "auth_failed",
-                err_detail: "auth: " + __error_message(m2.body, m2.total) };
-        }
-        if m2.mtype != 82 || sasl_r_code(m2.body) != 11 {
-            return __SaslResult { ok: false, err_kind: "auth_failed",
-                err_detail: "auth: expected SASLContinue" };
-        }
-        let server_first = sasl_r_text(m2.body, m2.total);
+            // server-first: AuthenticationSASLContinue (code 11).
+            let m2 = self.__read_one_msg();
+            if !m2.ok {
+                return __SaslResult { ok: false, err_kind: sasl_retryable_kind(),
+                    err_detail: "auth: " + m2.err };
+            }
+            if m2.mtype == 69 { // 'E' ErrorResponse
+                return __SaslResult { ok: false, err_kind: "auth_failed",
+                    err_detail: "auth: " + __error_message(m2.body, m2.total) };
+            }
+            if m2.mtype != 82 || sasl_r_code(m2.body) != 11 {
+                return __SaslResult { ok: false, err_kind: "auth_failed",
+                    err_detail: "auth: expected SASLContinue" };
+            }
+            let server_first = sasl_r_text(m2.body, m2.total);
 
-        // compute the client-final message + expected server signature.
-        let cf = if len(self.vault) > 0 {
-            compute_client_final_bound(
-                std::secret::Credential { vault: self.vault }.reveal_text(),
-                cfb,
-                server_first,
-                gs2,
-                if binding == "plus" { cert_hash } else { b"" },
-            )
-        } else {
-            compute_client_final_bound(self.password, cfb, server_first, gs2,
-                if binding == "plus" { cert_hash } else { b"" })
-        };
-        if !cf.ok {
-            return __SaslResult { ok: false, err_kind: "auth_failed",
-                err_detail: "auth: " + cf.err };
-        }
-        __send_raw(self.sock, self.tls, build_sasl_response(cf.client_final));
+            // compute the client-final message + expected server signature.
+            // The password (trust's empty string, or the sealed credential's)
+            // passes straight on as a `@secret` parameter.
+            let cf = compute_client_final_bound(password, cfb, server_first, gs2,
+                if binding == "plus" { cert_hash } else { b"" });
+            if !cf.ok {
+                return __SaslResult { ok: false, err_kind: "auth_failed",
+                    err_detail: "auth: " + cf.err };
+            }
+            __send_raw(self.sock, self.tls, build_sasl_response(cf.client_final));
 
-        // server-final: SASLFinal (code 12), OR ErrorResponse ('E') on
-        // a rejected password.
-        let m3 = self.__read_one_msg();
-        if !m3.ok {
-            return __SaslResult { ok: false, err_kind: sasl_retryable_kind(),
-                err_detail: "auth: " + m3.err };
-        }
-        if m3.mtype == 69 { // 'E' — wrong password etc.
-            return __SaslResult { ok: false, err_kind: "auth_failed",
-                err_detail: "auth: " + __error_message(m3.body, m3.total) };
-        }
-        if m3.mtype != 82 || sasl_r_code(m3.body) != 12 {
-            return __SaslResult { ok: false, err_kind: "auth_failed",
-                err_detail: "auth: expected SASLFinal" };
-        }
-        if !verify_server_final(sasl_r_text(m3.body, m3.total), cf.server_sig_b64) {
-            return __SaslResult { ok: false, err_kind: "auth_failed",
-                err_detail: "auth: server signature verification failed" };
-        }
+            // server-final: SASLFinal (code 12), OR ErrorResponse ('E') on
+            // a rejected password.
+            let m3 = self.__read_one_msg();
+            if !m3.ok {
+                return __SaslResult { ok: false, err_kind: sasl_retryable_kind(),
+                    err_detail: "auth: " + m3.err };
+            }
+            if m3.mtype == 69 { // 'E' — wrong password etc.
+                return __SaslResult { ok: false, err_kind: "auth_failed",
+                    err_detail: "auth: " + __error_message(m3.body, m3.total) };
+            }
+            if m3.mtype != 82 || sasl_r_code(m3.body) != 12 {
+                return __SaslResult { ok: false, err_kind: "auth_failed",
+                    err_detail: "auth: expected SASLFinal" };
+            }
+            if !verify_server_final(sasl_r_text(m3.body, m3.total), cf.server_sig_b64) {
+                return __SaslResult { ok: false, err_kind: "auth_failed",
+                    err_detail: "auth: server signature verification failed" };
+            }
 
-        // AuthenticationOk (code 0).
-        let m4 = self.__read_one_msg();
-        if !m4.ok {
-            return __SaslResult { ok: false, err_kind: sasl_retryable_kind(),
-                err_detail: "auth: " + m4.err };
+            // AuthenticationOk (code 0).
+            let m4 = self.__read_one_msg();
+            if !m4.ok {
+                return __SaslResult { ok: false, err_kind: sasl_retryable_kind(),
+                    err_detail: "auth: " + m4.err };
+            }
+            if m4.mtype == 69 { // 'E' — surface it like m2/m3
+                // A3: a server ErrorResponse can arrive here too (e.g. a
+                // post-verification failure the server only reports after the
+                // client proof). Surface its actual message the way the m2/m3
+                // reads do, rather than the generic "expected AuthenticationOk".
+                return __SaslResult { ok: false, err_kind: "auth_failed",
+                    err_detail: "auth: " + __error_message(m4.body, m4.total) };
+            }
+            if m4.mtype != 82 || sasl_r_code(m4.body) != 0 {
+                return __SaslResult { ok: false, err_kind: "auth_failed",
+                    err_detail: "auth: expected AuthenticationOk after SASL" };
+            }
+            return __SaslResult { ok: true };
         }
-        if m4.mtype == 69 { // 'E' — surface it like m2/m3
-            // A3: a server ErrorResponse can arrive here too (e.g. a
-            // post-verification failure the server only reports after the
-            // client proof). Surface its actual message the way the m2/m3
-            // reads do, rather than the generic "expected AuthenticationOk".
-            return __SaslResult { ok: false, err_kind: "auth_failed",
-                err_detail: "auth: " + __error_message(m4.body, m4.total) };
-        }
-        if m4.mtype != 82 || sasl_r_code(m4.body) != 0 {
-            return __SaslResult { ok: false, err_kind: "auth_failed",
-                err_detail: "auth: expected AuthenticationOk after SASL" };
-        }
-        return __SaslResult { ok: true };
-    }
 
     /// Send Terminate and close the socket / TLS handle.
     fn close() {
@@ -949,6 +969,15 @@ fn __cstr_at(buf: Bytes, off: Int) -> String {
         e = e + 1;
     }
     return std::str::from_bytes(std::bytes::slice(buf, off, total));
+}
+
+// __refuse_binding_without_tls — the one config refusal open() makes
+// before dialing anything: channel_binding=require names a bound channel,
+// and sslmode=disable never asks for TLS, so no channel could be bound.
+fn __refuse_binding_without_tls() -> db::Status {
+    return db::Status { ok: false, err: db::DbError { kind: "config",
+        engine_code: 0,
+        detail: "channel_binding=require needs TLS, and sslmode=disable never asks for it" } };
 }
 
 // __tag_rows — parse rows-affected from a CommandComplete tag.
