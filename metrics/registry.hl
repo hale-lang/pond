@@ -10,92 +10,24 @@
 // copy is FROZEN for older pins.
 // ============================================================
 
-// pond/metrics — Registry locus.
-//
-// The single per-app metrics hub. Holds:
-//
-// - `store: MetricMap` — `@form(hashmap)` of MetricEntry cells.
-//   Owns the live scalar value for every counter / gauge and
-//   the discriminator + hist_idx for every histogram.
-// - `histograms: HistogramList` — `@form(vec)` of HistogramData
-//   cells (bucket bounds + cumulative counts + sum + count).
-//   Histogram entries in `store` carry their `hist_idx` here.
-//
-// Factory free fns (`counter`, `gauge`, `histogram` in
-// handles.hl) idempotently register the metric and return a
-// thin handle locus carrying `(store, key, ...)`. Mutation
-// routes through the handle directly — the handle owns a
-// reference to the underlying `MetricMap` (not to Registry
-// itself; see handles.hl for why).
-//
-// Pattern 3 — long-lived service-style locus, no birth/run
-// machinery required. Per AGENTS.md the two-channel rule
-// applies: locus methods are infallible. The
-// `@form(...)`-synthesized methods they invoke (`store.set`,
-// `store.get`, `histograms.push`, etc.) carry their own
-// `fallible(E)` returns that Registry addresses inline with
-// `or` clauses.
-//
-// `namespace`, when non-empty, is prefixed onto every emitted
-// metric name in render() (separated by "_"), matching the
-// Prometheus convention for app-level namespacing.
-//
-// Construct via two-step:
-//
-//     let store = metrics::MetricMap { };
-//     let hl    = metrics::HistogramList { };
-//     let reg   = metrics::Registry {
-//         namespace: "myapp",
-//         store: store,
-//         histograms: hl
-//     };
-//
-// The two `@form(...)`-typed fields are required (no default
-// initializer at v1; see FRICTION.log "default-init of locus-
-// typed param field is broken").
-
+/// The single per-app metrics hub: `store` holds MetricEntry cells for
+/// counters/gauge/histogram-meta, `histograms` the HistogramData cells.
+/// Register metrics with the factory fns `counter`, `gauge`, `histogram`
+/// in handles.hl, then render the Prometheus text exposition with `render`.
 locus Registry {
     params {
+        /// Namespace prefixed onto every emitted metric name in render()
+        /// (separated by "_"); empty means no prefix.
         namespace: String = "";
+        /// Live metric cells (counter/gauge values and histogram meta).
         store: MetricMap;
+        /// Histogram bucket/count state indexed by MetricEntry.hist_idx.
         histograms: HistogramList;
     }
 
-    // Factory methods (counter / gauge / histogram) moved to
-    // free fns in handles.hl per hale v0.8.2's m90 enforcement —
-    // methods on loci may not return locus values. The free-fn
-    // entity-creation pattern (`std::io::file::open`-shaped)
-    // stays compliant; the call site changes from
-    //   reg.counter("name", labels)
-    // to
-    //   metrics::counter(reg, "name", labels)
-    // and the rest of the API surface (Counter.inc / Gauge.set /
-    // Histogram.observe + Registry.render) is unchanged.
-
-    // `render() -> String` — emit Prometheus text exposition
-    // format. Iterates store in hash-table order via the
-    // `for e in map.entries` form-iteration surface (hale ≥
-    // 400ac68; slot-cursor walk, O(cap) for the full pass —
-    // the old `key_at(i)` + `get(k)` pair rescanned from slot
-    // 0 per element, O(cap×len)). One `# TYPE` line per
-    // series, then one sample line; for histograms, the
-    // `_bucket` / `_sum` / `_count` triple with the per-bucket
-    // `le="..."` label.
-    // Exposition build via BytesBuilder. The previous `out = out
-    // + render_*(...)` loop forced the method-scratch arena to
-    // hold N intermediate Strings (one per metric line) before
-    // the final result returned -- with M metrics the scratch
-    // peak was O(M²) bytes. On hot binaries with many
-    // (symbol-labelled) series, that occasionally overflowed
-    // the chunk pool and the surplus chunks settled into glibc
-    // [heap], producing a slow stair-step in RSS even when
-    // every locus arena's residency was flat. See
-    // docs/src/how-tos/keeping-memory-bounded.md for the full
-    // shape + diagnostic workflow.
-    //
-    // BytesBuilder grows in place via doubling: one underlying
-    // buffer absorbs all appends, scratch peak collapses from
-    // O(M²) to O(M) bytes.
+    /// Emit the Prometheus text exposition format: one `# TYPE` line and a
+    /// sample line per series, or the `_bucket` / `_sum` / `_count` triple
+    /// for histograms. Built via BytesBuilder so scratch stays O(M).
     fn render() -> String {
         let b = std::bytes::BytesBuilder { initial_cap: 8192 };
         for e in self.store.entries {

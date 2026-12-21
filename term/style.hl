@@ -18,6 +18,10 @@
 // passes text through untouched, so the same call sites work
 // piped / NO_COLOR'd with zero branching at the caller.
 
+/// Style — SGR attribute bundle for one styled fragment: fg/bg color
+/// codes plus bold/dim/italic/underline/reverse/strike flags.
+/// Color encoding: -1 = terminal default, 0..255 = palette index,
+/// 16777216 + rgb = 24-bit truecolor (use `rgb(r,g,b)`).
 type Style {
     fg: Int = -1;
     bg: Int = -1;
@@ -29,27 +33,30 @@ type Style {
     strike: Bool = false;
 }
 
-// Pack r/g/b (each 0..255) into the truecolor Int encoding.
+/// Pack r/g/b (each 0..255) into the truecolor Int encoding.
 fn rgb(r: Int, g: Int, b: Int) -> Int {
     return 16777216 + r * 65536 + g * 256 + b;
 }
 
+/// Styler — profile-aware SGR renderer: truecolor values quantize to
+/// the 6x6x6 cube + gray ramp on 256-color profiles and palette values
+/// fold to base 16 on 16-color profiles; profile 0 passes through.
 locus Styler {
     params {
-        // 0 = plain, 1 = ansi16, 2 = ansi256, 3 = truecolor.
-        // Pass term::detect_profile() for environment-derived.
+        /// 0 = plain, 1 = ansi16, 2 = ansi256, 3 = truecolor.
+        /// Pass term::detect_profile() for environment-derived.
         profile: Int = 3;
     }
 
-    // Wrap s in the SGR sequences st declares, terminated by a
-    // reset. Profile 0 (or an all-default Style) returns s
-    // unchanged.
+    /// Wrap s in the SGR sequences st declares, terminated by a
+    /// reset. Profile 0 (or an all-default Style) returns s
+    /// unchanged.
     fn apply(st: Style, s: String) -> String {
         return style_apply(self.profile, st, s);
     }
 
-    // The SGR prefix alone — for builder-style assembly where
-    // the caller manages resets (e.g. table rows, TUI cells).
+    /// The SGR prefix alone — for builder-style assembly where
+    /// the caller manages resets (e.g. table rows, TUI cells).
     fn prefix(st: Style) -> String {
         return style_prefix(self.profile, st);
     }
@@ -61,12 +68,16 @@ locus Styler {
 // caller that already holds a profile Int can use these
 // directly without instantiating a Styler.
 
+/// Wrap `s` in the SGR prefix for `st` under `profile` plus a reset;
+/// profile 0 or an all-default Style returns `s` unchanged.
 fn style_apply(profile: Int, st: Style, s: String) -> String {
     let seq = style_prefix(profile, st);
     if len(seq) == 0 { return s; }
     return seq + s + "\x1b[0m";
 }
 
+/// The SGR prefix for `st` under `profile` (no reset); empty at
+/// profile 0.
 fn style_prefix(profile: Int, st: Style) -> String {
     if profile == 0 { return ""; }
     let mut seq = "";
@@ -95,7 +106,7 @@ fn __color_seq_at(profile: Int, base: Int, c: Int) -> String {
     return "\x1b[" + to_string(base) + ";5;" + to_string(cc) + "m";
 }
 
-// Downgrade a color value to what the profile can carry.
+/// Downgrade a color value to what the profile can carry.
 fn fit_color(profile: Int, c: Int) -> Int {
     if c < 0 { return -1; }
     if profile >= 3 { return c; }
@@ -111,7 +122,7 @@ fn fit_color(profile: Int, c: Int) -> Int {
 
 // ---- Downgrade helpers (free fns — no state) ----
 
-// 24-bit rgb → nearest xterm-256 index (6x6x6 cube + gray ramp).
+/// 24-bit rgb → nearest xterm-256 index (6x6x6 cube + gray ramp).
 fn quantize_256(v: Int) -> Int {
     let r = v / 65536;
     let g = (v / 256) % 256;
@@ -124,16 +135,16 @@ fn quantize_256(v: Int) -> Int {
     return 16 + 36 * cube_index(r) + 6 * cube_index(g) + cube_index(b);
 }
 
-// Channel value 0..255 → cube step 0..5 (xterm levels
-// 0,95,135,175,215,255 with midpoint thresholds).
+/// Channel value 0..255 → cube step 0..5 (xterm levels
+/// 0,95,135,175,215,255 with midpoint thresholds).
 fn cube_index(v: Int) -> Int {
     if v < 48 { return 0; }
     if v < 115 { return 1; }
     return (v - 35) / 40;
 }
 
-// xterm-256 index → base-16 index. The 3-bit trick works
-// because ANSI's base palette IS r|g<<1|b<<2 with a bright bit.
+/// xterm-256 index → base-16 index. The 3-bit trick works
+/// because ANSI's base palette IS r|g<<1|b<<2 with a bright bit.
 fn approx_16(c: Int) -> Int {
     if c < 16 { return c; }
     if c >= 232 {

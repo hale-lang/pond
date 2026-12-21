@@ -21,6 +21,9 @@
 //           reconstruct total samples-seen without re-deriving
 //           from `epoch_idx` and the dataset size.
 
+/// Per-step training metric record published on the `TrainStepEvent`
+/// topic: `loss` (mean-squared error over the epoch), `epoch_idx`
+/// (1-indexed epoch counter), `step` (1-indexed sample counter).
 type TrainStep {
     loss: Float = 0.0;
     epoch_idx: Int = 0;

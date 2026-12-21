@@ -26,26 +26,29 @@
 // Status / ExecResult / Row / Rows / DbError are same-seed
 // siblings (types.hl) — referenced bare, no import.
 
+/// Backend-neutral relational driver interface: query, exec and
+/// transaction methods, with errors carried in the result values.
 interface DbDriver {
-    // Identity — "postgres" | "sqlite" | "memory" | ...
+    /// Identity — "postgres" | "sqlite" | "memory" | ...
     fn backend() -> String;
 
-    // Lifecycle. open() establishes the connection (idempotent);
-    // close() releases it. open returns a Status so the caller
-    // sees why a dial failed; close is best-effort (Go-style:
-    // close errors are rare and usually unactionable).
+    /// Lifecycle. open() establishes the connection (idempotent);
+    /// close() releases it. open returns a Status so the caller
+    /// sees why a dial failed; close is best-effort (Go-style:
+    /// close errors are rare and usually unactionable).
     fn open() -> Status;
+    /// Release the connection (best-effort; close errors are ignored).
     fn close();
 
-    // Non-query: INSERT / UPDATE / DELETE / DDL. Returns rows
-    // affected (+ last_insert_rowid where the backend provides
-    // it). Check `.ok`.
+    /// Non-query: INSERT / UPDATE / DELETE / DDL. Returns rows
+    /// affected (+ last_insert_rowid where the backend provides
+    /// it). Check `.ok`.
     fn exec(sql: String) -> ExecResult;
 
-    // SELECT one row. `.ok=false, err.kind="no_row"` on empty.
+    /// SELECT one row. `.ok=false, err.kind="no_row"` on empty.
     fn query_one(sql: String) -> Row;
 
-    // SELECT many rows. `.csv` newline/tab delimited, `.n` count.
+    /// SELECT many rows. `.csv` newline/tab delimited, `.n` count.
     fn query_all(sql: String) -> Rows;
 
     // ===== parameterized (extended-query) surface =====
@@ -53,15 +56,24 @@ interface DbDriver {
     // any externally-sourced value (escaping + injection handled
     // by the protocol, not string interpolation). Same result
     // shapes as the non-param variants.
+    /// Non-query with $1/$2/... placeholders bound from `args`; the
+    /// safe path for externally-sourced values (the protocol, not
+    /// string interpolation, handles escaping and injection).
     fn exec_params(sql: String, args: Args) -> ExecResult;
+    /// SELECT many rows with $1/$2/... placeholders bound from `args`;
+    /// same result shape as `query_all`.
     fn query_params(sql: String, args: Args) -> Rows;
 
     // ===== transactions =====
     // begin/commit/rollback as first-class ops; tx_status reports
     // "idle" | "in_tx" | "aborted" (from the backend's
     // ReadyForQuery indicator) so callers can reason about state.
+    /// Begin a transaction.
     fn begin() -> Status;
+    /// Commit the open transaction.
     fn commit() -> Status;
+    /// Roll back the open transaction.
     fn rollback() -> Status;
+    /// Transaction state: "idle" | "in_tx" | "aborted".
     fn tx_status() -> String;
 }

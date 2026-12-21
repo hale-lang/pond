@@ -25,6 +25,9 @@
 //
 // `detail` is the human-readable explanation suitable for log
 // emission or for printing inside an error-check fn.
+/// fallible(NnError) payload for this lib. `kind` is "shape_mismatch",
+/// "unknown_activation", "empty_model", "decode_failed", or
+/// "snapshot_decode_failed"; `detail` is a human-readable explanation.
 type NnError {
     kind: String = "";
     detail: String = "";

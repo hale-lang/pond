@@ -41,29 +41,38 @@
 // quits. With `max_frames` bounded this makes TUI demos
 // agent-runnable in a pipe.
 
+/// Elm-shaped TUI app interface: `params` are the model, `update` is the
+/// message handler (return true to quit), `view` paints cells onto Screen.
 interface App {
+    /// One-time setup before the frame loop starts.
     fn init(s: Screen);
+    /// Handle one input/tick/quit event; return true to quit the program.
     fn update(e: Event, s: Screen) -> Bool;
+    /// Paint the current frame onto `s`.
     fn view(s: Screen);
 }
 
+/// Elm-shaped runtime loop: owns the terminal lifecycle (raw mode + alt screen +
+/// mouse/paste modes in birth, full restore in dissolve) and drives the frame
+/// loop against a structurally-satisfying App locus.
 locus Program {
     params {
-        app: App; // required — the user's model locus
+        /// Required — the user's model locus satisfying App.
+        app: App;
+        /// Target frames per second (input poll budget = 1000 / fps).
         fps: Int = 30;
+        /// Enable SGR mouse reporting.
         mouse: Bool = false;
+        /// Enter the alternate screen buffer.
         use_alt_screen: Bool = true;
-        max_frames: Int = -1; // >= 0 bounds the run (demos, tests)
+        /// >= 0 bounds the run (demos, tests).
+        max_frames: Int = -1;
 
-        // internals — `raw` is the std::term RAII guard: its
-        // construction (params-init) puts stdin in raw mode
-        // (soft-fails on a non-tty) and the F.29 cascade
-        // restores the termios AFTER this locus's dissolve
-        // body runs — exactly the right order (teardown
-        // escapes write while still raw, then restore).
         is_term: Bool = false;
         quit: Bool = false;
         frames: Int = 0;
+        /// RAII raw-mode guard: constructed with the locus, restored by the
+        /// F.29 cascade after dissolve.
         raw: std::term::RawMode = std::term::RawMode { };
         screen: Screen = Screen { };
     }
@@ -131,6 +140,8 @@ locus Program {
         }
     }
 
+    /// Compare the live terminal size against the screen and resize + deliver a
+    /// resize event when it changed.
     fn check_resize() {
         let ts = std::term::size();
         if ts.cols == 0 { return; }

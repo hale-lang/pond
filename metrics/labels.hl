@@ -24,18 +24,22 @@
 // (intra-seed) reaches it directly; cross-seed consumers
 // shouldn't need it.
 
+/// Empty label set (`kv: ""`) — a series with no labels.
 fn labels_empty() -> Labels {
     return Labels { kv: "" };
 }
 
+/// Label set with one `k=v` pair.
 fn labels_one(k: String, v: String) -> Labels {
     return Labels { kv: k + "=" + v };
 }
 
+/// Label set with two tab-separated `k=v` pairs.
 fn labels_two(k1: String, v1: String, k2: String, v2: String) -> Labels {
     return Labels { kv: k1 + "=" + v1 + "\t" + k2 + "=" + v2 };
 }
 
+/// Append a `k=v` pair to an existing label set (tab-separated).
 fn labels_append(l: Labels, k: String, v: String) -> Labels {
     if len(l.kv) == 0 {
         return Labels { kv: k + "=" + v };
@@ -43,11 +47,9 @@ fn labels_append(l: Labels, k: String, v: String) -> Labels {
     return Labels { kv: l.kv + "\t" + k + "=" + v };
 }
 
-// `metric_key(name, labels)` — composite hashmap key for one
-// metric series. The format `name{labels.kv}` mirrors the
-// Prometheus exposition shape closely enough that debug
-// printing the key is recognizable. Bare free fn; intra-seed
-// callers (Registry) reach it directly.
+/// Composite hashmap key for one metric series: `name{labels.kv}`,
+/// mirroring the Prometheus exposition shape so debug-printing it is
+/// recognizable.
 fn metric_key(name: String, labels: Labels) -> String {
     return name + "{" + labels.kv + "}";
 }

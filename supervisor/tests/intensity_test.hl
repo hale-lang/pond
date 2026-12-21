@@ -13,11 +13,13 @@ fn main() {
     let strat = sup::SupStrategy { kind: "one_for_one" };
     let s = sup::Supervisor { strategy: strat };
 
-    std::test::assert_eq_int(s.window_start_ns, 0,
+    std::test::assert(!s.has_window,
         "no window open before the first failure");
     std::test::assert(s.intensity_check(), "1st failure permitted");
-    std::test::assert(s.window_start_ns > 0,
+    std::test::assert(s.has_window,
         "first failure opens the window");
+    std::test::assert(s.window_start > 0ns,
+        "first failure stamps the window start");
     std::test::assert_eq_int(s.restart_count, 1,
         "first failure counts as 1");
     std::test::assert(s.intensity_check(), "2nd failure permitted");

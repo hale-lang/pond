@@ -51,7 +51,9 @@
 // inlined as literals while cross-seed `const` lookups didn't
 // resolve at codegen; that gap closed at HEAD — re-verified
 // 2026-06-12 — so the named consts are restored. See FRICTION.log.)
+/// User-Agent the one-shot free fns send ("pond/http 0.1").
 const DEFAULT_USER_AGENT: String = "pond/http 0.1";
+/// Response-size ceiling the one-shot free fns accept, in bytes (16 MiB).
 const DEFAULT_MAX_BODY: Int = 16777216;
 
 // Translate a connect-time IoError into an HttpError and raise
@@ -223,6 +225,9 @@ fn default_tls() -> std::io::tls::Options {
     return std::io::tls::Options { min_version: "1.2" };
 }
 
+/// One-shot GET of `url_str` — no pooling, `Connection: close`.
+/// Fails with HttpError on a bad URL, unsupported scheme, connect
+/// or parse failure.
 fn get(url_str: String) -> Response fallible(HttpError) {
     let u = parse_url(url_str) or raise;
     let _ = __check_scheme(u.scheme) or raise;
@@ -235,6 +240,8 @@ fn get(url_str: String) -> Response fallible(HttpError) {
     return __round_trip_oneshot(req, DEFAULT_USER_AGENT, DEFAULT_MAX_BODY, default_tls()) or raise;
 }
 
+/// One-shot POST of `body` to `url_str` with `content_type` as the
+/// Content-Type header. Same error surface as `get`.
 fn post(url_str: String, body: Bytes, content_type: String) -> Response fallible(HttpError) {
     let u = parse_url(url_str) or raise;
     let _ = __check_scheme(u.scheme) or raise;
@@ -248,6 +255,9 @@ fn post(url_str: String, body: Bytes, content_type: String) -> Response fallible
     return __round_trip_oneshot(req, DEFAULT_USER_AGENT, DEFAULT_MAX_BODY, default_tls()) or raise;
 }
 
+/// One-shot exchange of a fully-built Request — no pooling,
+/// `Connection: close`. Fails with HttpError on a bad scheme,
+/// connect or parse failure.
 fn request(req: Request) -> Response fallible(HttpError) {
     let _ = __check_scheme(req.url.scheme) or raise;
     return __round_trip_oneshot(req, DEFAULT_USER_AGENT, DEFAULT_MAX_BODY, default_tls()) or raise;
@@ -284,6 +294,8 @@ fn request(req: Request) -> Response fallible(HttpError) {
 // surface verbatim; callers address the value channel with
 // `or raise` / `or <substitute>` / an error-check fn.
 
+/// Pooled-connection HTTP/1.1 client: params mirror the free-fn
+/// surface plus a keep-alive pool (opt-in) and a retry policy.
 locus Client {
     params {
         user_agent: String = "pond/http 0.1";
@@ -291,16 +303,16 @@ locus Client {
         max_retries: Int = 3;
         max_body: Int = 16777216;
 
-        // Opt-in keep-alive: when true, get/post/request reuse pooled
-        // connections (framed reads + `Connection: keep-alive`). Default false
-        // keeps the legacy one-shot + `Connection: close` behavior byte-for-byte
-        // (so existing Client users — pond's LLM clients — are unaffected).
+        /// Opt-in keep-alive: when true, get/post/request reuse pooled
+        /// connections (framed reads + `Connection: keep-alive`). Default false
+        /// keeps the legacy one-shot + `Connection: close` behavior byte-for-byte
+        /// (so existing Client users — pond's LLM clients — are unaffected).
         keep_alive: Bool = false;
 
-        // The TLS an https request is made with (std::io::tls::Options):
-        // key-exchange groups, minimum version, the CA to verify the
-        // server against instead of the system's, a client certificate
-        // and key, ALPN. `default_tls()` unless set.
+        /// The TLS an https request is made with (std::io::tls::Options):
+        /// key-exchange groups, minimum version, the CA to verify the
+        /// server against instead of the system's, a client certificate
+        /// and key, ALPN. `default_tls()` unless set.
         tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
 
         // Pool state — fixed-cap parallel arrays. -1 fd means "empty slot".
@@ -312,11 +324,14 @@ locus Client {
         pool_fd3: Int = -1; pool_host3: String = ""; pool_port3: Int = 0; pool_tls3: Bool = false;
     }
 
+    /// GET `url_str` through this client's pool and retry policy.
     fn get(url_str: String) -> Response fallible(HttpError) {
         let u = parse_url(url_str) or raise;
         return self.request(Request { method: "GET", url: u, headers: "", body: b"" }) or raise;
     }
 
+    /// POST `body` to `url_str` with `content_type` through this
+    /// client's pool and retry policy.
     fn post(url_str: String, body: Bytes, content_type: String) -> Response fallible(HttpError) {
         let u = parse_url(url_str) or raise;
         return self.request(
@@ -324,6 +339,8 @@ locus Client {
         ) or raise;
     }
 
+    /// Exchange a fully-built Request through this client's pool
+    /// (keep_alive) or one-shot retry path.
     fn request(req: Request) -> Response fallible(HttpError) {
         let _ = __check_scheme(req.url.scheme) or raise;
         if self.keep_alive { return self.__pooled(req) or raise; }

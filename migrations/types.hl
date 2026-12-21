@@ -5,6 +5,8 @@
 // optional: empty string means the migration is irreversible —
 // down()/goto() below it fail with kind="irreversible" BEFORE
 // running anything.
+/// One schema-change unit registered in a `Migrations` set: version,
+/// name, up_sql and the optional down_sql ("" means irreversible).
 type Migration {
     version: Int = 0; // strictly ascending, >= 1
     name: String = ""; // human label, recorded in the tracking table
@@ -39,6 +41,9 @@ type Migration {
 // carries the backend-native code from the underlying db::DbError;
 // `detail` is the human-readable explanation, prefixed with the
 // failing stage ("up_sql: ...", "record: ...", "commit: ...").
+/// fallible(MigrationError) payload for every Migrator op: `kind` is
+/// bad_set / ensure_failed / dirty / lock_failed / not_found /
+/// irreversible / migration_failed / rollback_failed / force_failed.
 type MigrationError {
     kind: String = "";
     version: Int = 0;

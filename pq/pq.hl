@@ -60,21 +60,30 @@ type __ErrFields {
     code: String = "";
 }
 
+/// PostgreSQL connection (pgwire v3, plaintext TCP or TLS): structurally
+/// satisfies db::DbDriver; auth via trust or SCRAM-SHA-256.
 locus PgConn {
     params {
+        /// PostgreSQL server host to dial.
         host: String = "127.0.0.1";
+        /// PostgreSQL server port to dial.
         port: Int = 5432;
+        /// Startup user name.
         user: String = "postgres";
         // password — used ONLY by the open() handshake when the server
         // requests SCRAM-SHA-256 (AuthenticationSASL). Empty = trust
         // auth (the server sends AuthenticationOk with no challenge).
+        /// SCRAM password for the open() handshake ("" = trust auth).
         password: String = "";
         // vault — the name of a `std::secret` vault entry holding the
         // password, presented instead of `password` when set: revealed
         // into the SCRAM exchange's `@secret` parameter in the one
         // statement that uses it, never held here. Like `password`, not
         // consulted when the server asks for none (trust).
+        /// Name of a std::secret vault entry holding the password,
+        /// preferred over `password` when set.
         vault: String = "";
+        /// Startup database name.
         database: String = "postgres";
 
         // sslmode — TLS negotiation policy (caller-facing). One of
@@ -83,6 +92,7 @@ locus PgConn {
         // plaintext fallback, so every existing plaintext-only call site
         // keeps working while TLS-capable servers get encryption for
         // free. Validated at open(); an unknown value is rejected.
+        /// TLS policy: disable | prefer (default) | require | verify-full.
         sslmode: String = "prefer";
 
         // tls_options — the TLS the upgrade is made with
@@ -92,11 +102,14 @@ locus PgConn {
         // against it instead of the system store), `client_cert` /
         // `client_key` (sslcert / sslkey), ALPN. TLS 1.2 at least, as
         // before.
+        /// TLS options for the upgrade (groups, min version, CA, client
+        /// cert/key, ALPN).
         tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
 
         // channel_binding — "disable" (default) | "prefer" | "require":
         // SCRAM-SHA-256-PLUS binding the TLS channel (wire.hl
         // scram_binding). Validated at open().
+        /// SCRAM channel binding: disable (default) | prefer | require.
         channel_binding: String = "disable";
 
         sock: Int = -1;
@@ -120,6 +133,7 @@ locus PgConn {
         recv_chunk: Int = 8192;
     }
 
+    /// Backend identity — always "postgres".
     fn backend() -> String { return "postgres"; }
 
     // open — dial + StartupMessage + read to first ReadyForQuery.
@@ -136,6 +150,8 @@ locus PgConn {
     // short backoff make open() durable WITHOUT masking a genuinely-down
     // server: a real refusal fails `connect` fast every attempt and we
     // still surface the last error after the final try.
+    /// Dial the server, run the startup / TLS / SCRAM handshake and read
+    /// to the first ReadyForQuery (bounded retries on transient closes).
     fn open() -> db::Status {
         // Reject an unknown sslmode up front — before dialing — so a
         // typo fails fast with a clear message instead of being silently
@@ -551,6 +567,7 @@ locus PgConn {
         return __SaslResult { ok: true };
     }
 
+    /// Send Terminate and close the socket / TLS handle.
     fn close() {
         if self.connected && self.sock >= 0 {
             __send_raw(self.sock, self.tls, build_terminate());
@@ -561,6 +578,8 @@ locus PgConn {
         self.sock = -1;
     }
 
+    /// Non-query over the simple-query protocol: rows affected from the
+    /// CommandComplete tag; check `.ok`.
     fn exec(sql: String) -> db::ExecResult {
         let r = self.__run(sql);
         if !r.ok {
@@ -574,6 +593,8 @@ locus PgConn {
         };
     }
 
+    /// SELECT one row (first row of the text result); `.ok=false`
+    /// err.kind="no_row" on empty.
     fn query_one(sql: String) -> db::Row {
         let r = self.__run(sql);
         if !r.ok {
@@ -594,6 +615,7 @@ locus PgConn {
         return db::Row { ok: true, data: first };
     }
 
+    /// SELECT many rows: tab/newline-delimited `.csv` and `.n` count.
     fn query_all(sql: String) -> db::Rows {
         let r = self.__run(sql);
         if !r.ok {
@@ -605,6 +627,8 @@ locus PgConn {
 
     // ===== parameterized (extended-query) surface =====
 
+    /// Non-query with $1/$2/... placeholders bound from `args` (extended
+    /// query protocol).
     fn exec_params(sql: String, args: db::Args) -> db::ExecResult {
         let r = self.__run_ext(sql, args);
         if !r.ok {
@@ -618,6 +642,8 @@ locus PgConn {
         };
     }
 
+    /// SELECT many rows with $1/$2/... placeholders bound from `args`;
+    /// same result shape as query_all.
     fn query_params(sql: String, args: db::Args) -> db::Rows {
         let r = self.__run_ext(sql, args);
         if !r.ok {
@@ -637,9 +663,14 @@ locus PgConn {
 
     // ===== transactions =====
 
+    /// Begin a transaction (BEGIN).
     fn begin() -> db::Status { return self.__tx_cmd("BEGIN"); }
+    /// Commit the open transaction (COMMIT).
     fn commit() -> db::Status { return self.__tx_cmd("COMMIT"); }
+    /// Roll back the open transaction (ROLLBACK).
     fn rollback() -> db::Status { return self.__tx_cmd("ROLLBACK"); }
+    /// Transaction state from the backend's ReadyForQuery indicator:
+    /// "idle" | "in_tx" | "aborted".
     fn tx_status() -> String { return self.txn_state; }
 
     fn __tx_cmd(cmd: String) -> db::Status {
@@ -734,6 +765,8 @@ fn __zstatus(b: Int) -> String {
 // param format, text result format). The backend replies
 // ParseComplete/BindComplete (ignored by __handle_msg) then the
 // usual DataRow*/CommandComplete/ErrorResponse/ReadyForQuery.
+/// Parse + Bind + Execute + Sync for one parameterized statement
+/// (text params and text result format).
 fn build_extended(sql: String, args: db::Args) -> Bytes {
     let out = std::bytes::BytesBuilder { initial_cap: 256 };
 

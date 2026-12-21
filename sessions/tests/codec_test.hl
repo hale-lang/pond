@@ -101,4 +101,74 @@ fn main() {
         "extract session among pairs");
     std::test::assert_eq_str(sess::extract_session_cookie("a=b; c=d"), "",
         "extract absent session is empty");
+
+    // ---- sealed std::secret::Signer: zero-reveal HMAC ----------
+    // A Signer names a source, never the key bytes (spec/stdlib.md):
+    // here a key file written for this run under /tmp.
+    let key = std::bytes::from_string("test-session-secret");
+    let key_path = "/tmp/pond_sessions_signer_key_" + to_string(std::process::pid()) + ".key";
+    std::io::fs::write_file(key_path, "test-session-secret") or discard;
+    let signer = std::secret::Signer { key_file: key_path };
+    std::test::assert(signer.ready(), "signer with a key file is ready");
+    let unset = std::secret::Signer { };
+    std::test::assert(!unset.ready(), "unset signer is not ready");
+
+    // Round-trip: a cookie signed by the sealed signer verifies under
+    // the same key given as raw bytes (identical wire format).
+    let scv = sess::sign_payload_signed(signer, s2, now, 3600);
+    let sback = sess::verify_cookie(key, "session=" + scv, now + 100) or ver_err(err);
+    std::test::assert_eq_str(sback.id, "u-1", "signer round-trip id survives");
+    std::test::assert_eq_str(sess::get_value(sback, "user"), "alice",
+        "signer round-trip data key user");
+
+    // The other direction: raw-secret sign (same key bytes) -> signer verify.
+    let cv_key = sess::sign_payload(key, s2, now, 3600);
+    let vs = sess::verify_cookie_with(signer, "session=" + cv_key, now + 100) or ver_err(err);
+    std::test::assert_eq_str(vs.id, "u-1", "signer verifies a raw-secret cookie");
+
+    // Tamper rejection under the signer.
+    let st = sess::verify_cookie_with(signer, tampered, now + 100) or ver_err(err);
+    std::test::assert_eq_str(st.id, "ERR:tampered", "signer rejects a flipped mac");
+
+    // Right shape, wrong signer key.
+    let other_path = "/tmp/pond_sessions_signer_other_" + to_string(std::process::pid()) + ".key";
+    std::io::fs::write_file(other_path, "a-completely-different-key-abcde") or discard;
+    let other_signer = std::secret::Signer { key_file: other_path };
+    let sw = sess::verify_cookie_with(other_signer, "session=" + scv, now + 100)
+    or ver_err(err);
+    std::test::assert_eq_str(sw.id, "ERR:tampered", "wrong signer key rejected as tampered");
+
+    // Expiry rejection under the signer.
+    let sx = sess::verify_cookie_with(signer, "session=" + scv, now + 3601) or ver_err(err);
+    std::test::assert_eq_str(sx.id, "ERR:expired", "signer rejects a past-deadline cookie");
+
+    // ---- SessionStore: sealed signer + raw-secret fallback -----
+
+    let store = sess::SessionStore { secret: key, signer: signer };
+    let set_cookie = store.write(s2);
+    let got = store.read(set_cookie) or ver_err(err);
+    std::test::assert_eq_str(got.id, "u-1", "store with signer round-trips");
+    std::test::assert_eq_str(sess::get_value(got, "user"), "alice",
+        "store with signer round-trips data");
+
+    // The signer-store's Set-Cookie value carries the same wire shape.
+    std::test::assert(std::str::index_of(set_cookie, "session=") == 0,
+        "store signer cookie starts with session=");
+
+    // Raw-secret fallback: no signer set -> `secret` is used as before.
+    let fallback_store = sess::SessionStore { secret: key, ttl_seconds: 3600 };
+    let fb_cookie = fallback_store.write(s2);
+    let fb_out = fallback_store.read(fb_cookie) or ver_err(err);
+    std::test::assert_eq_str(fb_out.id, "u-1", "store falls back to raw secret");
+
+    // Cross-store: a raw-secret store cookie verifies in the signer store
+    // and vice versa.
+    let cross = store.read(fb_cookie) or ver_err(err);
+    std::test::assert_eq_str(cross.id, "u-1", "signer store reads raw-secret cookie");
+    let cross2 = fallback_store.read(set_cookie) or ver_err(err);
+    std::test::assert_eq_str(cross2.id, "u-1", "raw-secret store reads signer cookie");
+
+    // Leave no temp key files behind.
+    std::io::fs::unlink(key_path) or discard;
+    std::io::fs::unlink(other_path) or discard;
 }

@@ -27,15 +27,20 @@
 
 // ---- Spinner ----
 
+/// Braille spinner widget: tick() advances the frame, draw() paints the current
+/// frame at (x, y).
 locus Spinner {
     params {
+        /// Current animation frame (0..9).
         frame: Int = 0;
     }
 
+    /// Advance to the next spinner frame.
     fn tick() {
         self.frame = (self.frame + 1) % 10;
     }
 
+    /// Paint the current spinner frame at (x, y).
     fn draw(s: Screen, x: Int, y: Int, fg: Int) {
         // 10 braille frames, 3 UTF-8 bytes each — fixed stride
         // makes substring indexing exact.
@@ -48,11 +53,15 @@ locus Spinner {
 
 // ---- ProgressBar ----
 
+/// Progress bar widget: set/add move the percentage (0..100), done() reports
+/// completion, and draw() paints `[█████░░░░░] 50%` in width w.
 locus ProgressBar {
     params {
-        pct: Int = 0; // 0..100
+        /// Completion percentage, clamped to 0..100.
+        pct: Int = 0;
     }
 
+    /// Set the percentage, clamped to 0..100.
     fn set(p: Int) {
         let mut v = p;
         if v < 0 { v = 0; }
@@ -60,15 +69,17 @@ locus ProgressBar {
         self.pct = v;
     }
 
+    /// Add `d` to the percentage (clamped via set).
     fn add(d: Int) {
         self.set(self.pct + d);
     }
 
+    /// Whether the bar is complete (pct >= 100).
     fn done() -> Bool {
         return self.pct >= 100;
     }
 
-    // [█████░░░░░] 50%  — total width w (>= 9).
+    /// Paint a progress bar total width `w` (>= 9) at (x, y).
     fn draw(s: Screen, x: Int, y: Int, w: Int, fg: Int) {
         let mut inner = w - 7; // brackets + " 100%"
         if inner < 1 { inner = 1; }
@@ -92,24 +103,31 @@ locus ProgressBar {
 // ---- List ----
 //
 // Scrollable selection list over newline-separated items.
-// up/down/home/end + mouse wheel move the selection; the
-// window follows.
 
+/// Scrollable selection list over newline-separated items: up/down/home/end
+/// and mouse wheel move the selection, and the window follows.
 locus List {
     params {
+        /// Newline-separated item lines.
         items: String = "";
+        /// Index of the selected item.
         selected: Int = 0;
+        /// First visible item index.
         offset: Int = 0;
     }
 
+    /// Number of items (newline-separated lines).
     fn count() -> Int {
         return line_count(self.items);
     }
 
+    /// The currently selected item's text ("" when out of range).
     fn selected_item() -> String {
         return line_at(self.items, self.selected);
     }
 
+    /// Move the selection per key (up/down/home/end/pgup/pgdn) or mouse wheel
+    /// events, clamped to the item range.
     fn handle(e: Event) {
         let n = self.count();
         if n == 0 { return; }
@@ -129,6 +147,8 @@ locus List {
         if self.selected >= n { self.selected = n - 1; }
     }
 
+    /// Paint the scrollable list window of `h` rows and width `w`, highlighting
+    /// the selected item.
     fn draw(s: Screen, x: Int, y: Int, w: Int, h: Int) {
         let n = self.count();
         // Keep the selection inside the window.
@@ -161,19 +181,22 @@ locus List {
 }
 
 // ---- TextInput ----
-//
-// Append/backspace editing (end-of-line cursor only at v1 —
-// see FRICTION.log `textinput-no-mid-line-cursor`). The owning
-// App routes key events here while the input has focus and
-// reads `value` on enter.
 
+/// Single-line text input widget: handle() appends typed chars / pastes and
+/// backspaces (end-of-line cursor only at v1); the owning App routes key
+/// events here while focused and reads `value` on enter.
 locus TextInput {
     params {
+        /// Current input text.
         value: String = "";
+        /// Placeholder shown when `value` is empty.
         placeholder: String = "";
+        /// Whether the input accepts events.
         focus: Bool = true;
     }
 
+    /// Apply an event while focused: paste/char append to `value`, backspace
+    /// drops the last scalar.
     fn handle(e: Event) {
         if !self.focus { return; }
         if e.kind == "paste" {
@@ -191,14 +214,18 @@ locus TextInput {
 
     // Owner-side mutators (cross-locus field writes go through
     // methods, not borrowed-field assignment).
+    /// Set the input's text value.
     fn set_value(v: String) {
         self.value = v;
     }
 
+    /// Set whether the input accepts events.
     fn set_focus(b: Bool) {
         self.focus = b;
     }
 
+    /// Paint the input field (placeholder when empty) and place the cursor
+    /// when focused.
     fn draw(s: Screen, x: Int, y: Int, w: Int) {
         s.fill(x, y, w, 1, -1);
         if len(self.value) == 0 && len(self.placeholder) > 0 {
@@ -214,7 +241,7 @@ locus TextInput {
 
 // ---- String helpers (free fns) ----
 
-// Display width of a String (UTF-8 decode + char_width sum).
+/// Display width of a String (UTF-8 decode + char_width sum).
 fn str_width(s: String) -> Int {
     let n = len(s);
     let mut i = 0;
@@ -265,7 +292,7 @@ fn __drop_last_char(s: String) -> String {
     return std::str::substring(s, 0, i);
 }
 
-// Count newline-separated entries ("" = 0 items).
+/// Count newline-separated entries ("" = 0 items).
 fn line_count(s: String) -> Int {
     let n = len(s);
     if n == 0 { return 0; }
@@ -280,7 +307,7 @@ fn line_count(s: String) -> Int {
     return count;
 }
 
-// The idx-th newline-separated entry ("" when out of range).
+/// The idx-th newline-separated entry ("" when out of range).
 fn line_at(s: String, idx: Int) -> String {
     let n = len(s);
     let mut line = 0;

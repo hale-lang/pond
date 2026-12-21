@@ -60,14 +60,14 @@
 
 import "../sqlite" as sqlite;
 
+/// SQLite-backed job queue: enqueue / dequeue / ack / fail over the
+/// `db` it is injected with, bringing the schema up in birth().
 locus Queue {
     params {
-        // Injected pond/sqlite connection (caller-owned).
+        /// Injected pond/sqlite connection (caller-owned).
         db: sqlite::Db;
 
-        // Table name for the queue rows. Default matches
-        // CONTRACTS.md so cross-lib code agrees on the schema
-        // identifier without per-call configuration.
+        /// Table name for the queue rows (schema identifier).
         table: String = "pond_jobs";
 
         // --- private state (not part of the contract) ---
@@ -99,10 +99,8 @@ locus Queue {
 
     // ---- public surface (CONTRACTS.md) ----
 
-    // enqueue — append a new ready row; returns its row id.
-    // kind / payload travel as real bind parameters (?1/?2), not
-    // string splicing — externally-sourced values never touch the
-    // SQL text (FRICTION.log item 9, closed).
+    /// Append a new ready row; returns its row id. `kind` / `payload`
+    /// are bound parameters, never spliced into the SQL text.
     fn enqueue(
         kind: String,
         payload: String,
@@ -133,6 +131,8 @@ locus Queue {
     // (bounded) rather than fail, so contention stays invisible
     // to the caller. Zero ready rows → fail kind="empty".
     // @unbounded: the payload is built on the failure-EXIT path, which runs at most once per call.
+    /// Claim the oldest ready row (FIFO) and mark it in_flight;
+    /// fails kind="empty" when none is ready.
     @unbounded
     fn dequeue() -> Job fallible(JobError) {
         self.__guard() or raise;
@@ -161,6 +161,8 @@ locus Queue {
     // ack — mark a claimed row done. Only an 'in_flight' row can
     // be acked; anything else fails kind="not_found".
     // @unbounded: the payload is built on the failure-EXIT path, which runs at most once per call.
+    /// Mark a claimed in_flight row done; fails kind="not_found"
+    /// when no in_flight row has that id.
     @unbounded
     fn ack(job_id: Int) -> () fallible(JobError) {
         self.__guard() or raise;
@@ -187,6 +189,8 @@ locus Queue {
     // Named `fail` per CONTRACTS.md — the keyword and the member
     // fn coexist (probed at HEAD; FRICTION.log item 13 closed).
     // @unbounded: the payload is built on the failure-EXIT path, which runs at most once per call.
+    /// Record a failed invocation: retry=true re-readies the row with
+    /// attempt+1, retry=false dead-letters it.
     @unbounded
     fn fail(job_id: Int, retry: Bool) -> () fallible(JobError) {
         self.__guard() or raise;

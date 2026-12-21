@@ -17,16 +17,16 @@ fn __default_port_for_scheme(scheme: String) -> Int {
     return 0;
 }
 
-// Parse a URL string into a Url record.
-//
-// Accepted shapes:
-//   http://host/path
-//   http://host:port/path
-//   http://host
-//   http://host:port
-//   //host/path                    (scheme inherited, defaults to "http")
-//
-// Rejects: bare paths, missing host, malformed port.
+/// Parse a URL string into a Url record.
+///
+/// Accepted shapes:
+///   http://host/path
+///   http://host:port/path
+///   http://host
+///   http://host:port
+///   //host/path                    (scheme inherited, defaults to "http")
+///
+/// Rejects: bare paths, missing host, malformed port.
 fn parse_url(s: String) -> Url fallible(HttpError) {
     let total = len(s);
     if total <= 0 {

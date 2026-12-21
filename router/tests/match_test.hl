@@ -11,7 +11,7 @@ fn main() {
 
     std::test::assert(router::match_pattern_into("/users", "/users", p),
         "literal match");
-    std::test::assert_eq_int(count(p.path_keys), 0, "literal match captures nothing");
+    std::test::assert_eq_int(p.path_keys.count(), 0, "literal match captures nothing");
 
     std::test::assert(router::match_pattern_into("/", "/", p), "root match");
 
@@ -25,20 +25,20 @@ fn main() {
 
     std::test::assert(router::match_pattern_into("/users/:id", "/users/42", p),
         ":id pattern matches");
-    std::test::assert_eq_int(count(p.path_keys), 1, "one capture key");
-    std::test::assert_eq_int(count(p.path_vals), 1, "one capture value");
-    std::test::assert_eq_str(at(p.path_keys, 0) or "", "id", "capture key is id");
-    std::test::assert_eq_str(at(p.path_vals, 0) or "", "42", "capture value is 42");
+    std::test::assert_eq_int(p.path_keys.count(), 1, "one capture key");
+    std::test::assert_eq_int(p.path_vals.count(), 1, "one capture value");
+    std::test::assert_eq_str(p.path_keys.at(0) or "", "id", "capture key is id");
+    std::test::assert_eq_str(p.path_vals.at(0) or "", "42", "capture value is 42");
     std::test::assert_eq_str(router::path_param(p, "id"), "42", "path_param finds id");
     std::test::assert_eq_str(router::path_param(p, "nope"), "", "path_param absent key is empty");
 
     // Multiple captures interleaved with literals.
     std::test::assert(router::match_pattern_into("/a/:x/b/:y", "/a/1/b/two", p),
         "two-capture pattern matches");
-    std::test::assert_eq_int(count(p.path_keys), 2, "two capture keys");
+    std::test::assert_eq_int(p.path_keys.count(), 2, "two capture keys");
     std::test::assert_eq_str(router::path_param(p, "x"), "1", "first capture");
     std::test::assert_eq_str(router::path_param(p, "y"), "two", "second capture");
-    std::test::assert_eq_str(at(p.path_keys, 1) or "", "y", "second key via at()");
+    std::test::assert_eq_str(p.path_keys.at(1) or "", "y", "second key via at()");
 
     // ---- mismatches clear the captures -------------------------
 
@@ -46,8 +46,8 @@ fn main() {
     // must be rolled back so the next pattern starts clean.
     std::test::assert(!router::match_pattern_into("/users/:id/edit", "/users/42/delete", p),
         "literal tail mismatch rejects");
-    std::test::assert_eq_int(count(p.path_keys), 0, "mismatch clears capture keys");
-    std::test::assert_eq_int(count(p.path_vals), 0, "mismatch clears capture values");
+    std::test::assert_eq_int(p.path_keys.count(), 0, "mismatch clears capture keys");
+    std::test::assert_eq_int(p.path_vals.count(), 0, "mismatch clears capture values");
 
     // Segment-count mismatches.
     std::test::assert(!router::match_pattern_into("/users", "/users/42", p),
@@ -58,7 +58,7 @@ fn main() {
     // Plain literal mismatch.
     std::test::assert(!router::match_pattern_into("/posts", "/users", p),
         "different literal rejects");
-    std::test::assert_eq_int(count(p.path_keys), 0, "still no captures after rejects");
+    std::test::assert_eq_int(p.path_keys.count(), 0, "still no captures after rejects");
 
     // A failed match leaves p reusable: match again and re-capture.
     std::test::assert(router::match_pattern_into("/users/:id", "/users/7", p),

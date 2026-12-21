@@ -25,10 +25,12 @@
 // methods substitute sentinels (`0.0` on read OOB, silent no-op
 // on write OOB) so they stay infallible.
 
+/// Matrix shape / empty-input failure: `kind` is "shape_mismatch" or "empty".
 type MatrixError {
     kind: String;
 }
 
+/// Dense row-major Float matrix with fixed `rows` x `cols` shape.
 @form(vec)
 locus Matrix {
     params {
@@ -39,8 +41,8 @@ locus Matrix {
 
     // ----- user-added methods over the @form(vec) substrate -----
 
-    // Read element (r, c). On out-of-range, returns 0.0 silently;
-    // use `at_checked(m, r, c) or raise` for the fallible surface.
+    /// Read element (r, c). On out-of-range, returns 0.0 silently;
+    /// use `at_checked(m, r, c) or raise` for the fallible surface.
     fn at(r: Int, c: Int) -> Float {
         let idx = index_of(self.rows, self.cols, r, c) or - 1;
         if idx < 0 {
@@ -49,8 +51,8 @@ locus Matrix {
         return self.get(idx) or 0.0;
     }
 
-    // Write element (r, c) = v. Silent no-op on OOB; use
-    // `set_at_checked` for the fallible surface.
+    /// Write element (r, c) = v. Silent no-op on OOB; use
+    /// `set_at_checked` for the fallible surface.
     fn set_at(r: Int, c: Int, v: Float) {
         let idx = index_of(self.rows, self.cols, r, c) or - 1;
         if idx < 0 {
@@ -65,6 +67,8 @@ locus Matrix {
 
 // ===== free fns: bounds-check + index translation =====
 
+/// Row-major flat index for (r, c) in a rows x cols matrix; fails
+/// IndexError "out_of_bounds" when either coordinate is out of range.
 fn index_of(rows: Int, cols: Int, r: Int, c: Int) -> Int fallible(IndexError) {
     if r < 0 {
         fail IndexError { kind: "out_of_bounds", index: r, len: rows };
@@ -81,15 +85,17 @@ fn index_of(rows: Int, cols: Int, r: Int, c: Int) -> Int fallible(IndexError) {
     return r * cols + c;
 }
 
+/// Bounds-checked element read of (r, c); fails IndexError when out
+/// of range.
 fn at_checked(m: Matrix, r: Int, c: Int) -> Float fallible(IndexError) {
     let idx = index_of(m.rows, m.cols, r, c) or raise;
     let v = m.get(idx) or raise;
     return v;
 }
 
-// Bounds-checked write. Returns the new value on success so the
-// signature has a non-Unit success type (`fallible(E)` free fns
-// must declare a non-Unit return at v1).
+/// Bounds-checked write. Returns the new value on success so the
+/// signature has a non-Unit success type (`fallible(E)` free fns
+/// must declare a non-Unit return at v1).
 fn set_at_checked(m: Matrix, r: Int, c: Int, v: Float) -> Float fallible(IndexError) {
     let idx = index_of(m.rows, m.cols, r, c) or raise;
     m.set(idx, v) or raise;
@@ -99,6 +105,8 @@ fn set_at_checked(m: Matrix, r: Int, c: Int, v: Float) -> Float fallible(IndexEr
 // Shape-compat free fns. The binary ops below consume these to
 // decide whether to short-circuit to an error sentinel.
 
+/// Check that `a_cols == b_rows` for matmul; fails MatrixError
+/// "shape_mismatch" otherwise.
 fn check_matmul_shapes(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int)
     -> Int fallible(MatrixError)
 {
@@ -108,6 +116,8 @@ fn check_matmul_shapes(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int)
     return 0;
 }
 
+/// Check that two matrices share rows and cols; fails MatrixError
+/// "shape_mismatch" otherwise.
 fn check_same_shape(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int)
     -> Int fallible(MatrixError)
 {
@@ -120,6 +130,8 @@ fn check_same_shape(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int)
     return 0;
 }
 
+/// Check element counts match for a flattened dot product and are
+/// non-zero; fails MatrixError "shape_mismatch" / "empty".
 fn check_dot_shapes(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int)
     -> Int fallible(MatrixError)
 {
@@ -140,10 +152,10 @@ fn check_dot_shapes(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int)
 // locus values (m90 / #18.6), and free fns may. This is the
 // blessed entity-creation path.
 
-// transpose(m) — freshly-allocated transpose. Replaces
-// Matrix.transpose().
 // @unbounded: fills this fn's own freshly-allocated return value; the loop bound is rows*cols.
 @unbounded
+/// transpose(m) — freshly-allocated transpose. Replaces
+/// Matrix.transpose().
 fn transpose(m: Matrix) -> Matrix {
     let out = Matrix { rows: m.cols, cols: m.rows };
     let n = out.rows * out.cols;
@@ -164,12 +176,14 @@ fn transpose(m: Matrix) -> Matrix {
     return out;
 }
 
-// Sentinel "error" matrix. Callers check `is_error(m)` after
-// any binary op whose contract claims `fallible(MatrixError)`.
+/// Sentinel "error" matrix (rows = cols = -1). Callers check
+/// `is_error(m)` after any binary op whose contract claims
+/// `fallible(MatrixError)`.
 fn error_matrix() -> Matrix {
     return Matrix { rows: -1, cols: -1 };
 }
 
+/// True when `m` is the sentinel error matrix (negative shape).
 fn is_error(m: Matrix) -> Bool {
     if m.rows < 0 {
         return true;
@@ -180,20 +194,20 @@ fn is_error(m: Matrix) -> Bool {
     return false;
 }
 
-// NaN-shaped Float for dot-product mismatch. Kept as contract
-// surface; bodies delegate to std::math (nan() / is_nan() shipped
-// upstream — the hand-rolled 0.0/0.0 and f != f workarounds are
-// retired, 2026-06-12).
+/// NaN sentinel returned by `dot` on shape mismatch; check with
+/// `is_nan(f)`. Delegates to std::math.
 fn nan_sentinel() -> Float {
     return std::math::nan();
 }
 
+/// True when `f` is NaN (the dot-product error sentinel).
 fn is_nan(f: Float) -> Bool {
     return std::math::is_nan(f);
 }
 
 // @unbounded: fills this fn's own freshly-allocated return value; the loop bound is rows*cols.
 @unbounded
+/// Zero-filled rows x cols matrix.
 fn zeros(rows: Int, cols: Int) -> Matrix {
     let m = Matrix { rows: rows, cols: cols };
     let n = rows * cols;
@@ -205,6 +219,7 @@ fn zeros(rows: Int, cols: Int) -> Matrix {
     return m;
 }
 
+/// Identity matrix of size n x n.
 fn eye(n: Int) -> Matrix {
     let m = zeros(n, n);
     let mut i = 0;
@@ -215,10 +230,10 @@ fn eye(n: Int) -> Matrix {
     return m;
 }
 
-// Build from a comma-separated, row-by-row literal:
-// "1,2,3,4,5,6" with rows=2, cols=3 yields [[1,2,3],[4,5,6]].
 // @unbounded: fills this fn's own freshly-allocated return value; the loop bound is rows*cols.
 @unbounded
+/// Build from a comma-separated, row-by-row literal:
+/// "1,2,3,4,5,6" with rows=2, cols=3 yields [[1,2,3],[4,5,6]].
 fn from_rows(rows: Int, cols: Int, data: String) -> Matrix {
     let m = Matrix { rows: rows, cols: cols };
     let n = rows * cols;
@@ -252,6 +267,7 @@ fn from_rows(rows: Int, cols: Int, data: String) -> Matrix {
     return m;
 }
 
+/// Matrix product a * b; returns `error_matrix()` on shape mismatch.
 fn matmul(a: Matrix, b: Matrix) -> Matrix {
     let _check = check_matmul_shapes(a.rows, a.cols, b.rows, b.cols)
     or - 1;
@@ -277,6 +293,7 @@ fn matmul(a: Matrix, b: Matrix) -> Matrix {
     return out;
 }
 
+/// Element-wise sum a + b; returns `error_matrix()` on shape mismatch.
 fn add(a: Matrix, b: Matrix) -> Matrix {
     let _check = check_same_shape(a.rows, a.cols, b.rows, b.cols)
     or - 1;
@@ -296,6 +313,7 @@ fn add(a: Matrix, b: Matrix) -> Matrix {
     return out;
 }
 
+/// Element-wise scalar multiply a * k.
 fn scale(a: Matrix, k: Float) -> Matrix {
     let out = zeros(a.rows, a.cols);
     let mut i = 0;
@@ -310,6 +328,8 @@ fn scale(a: Matrix, k: Float) -> Matrix {
     return out;
 }
 
+/// Flattened dot product of the two matrices; returns `nan_sentinel()`
+/// on shape mismatch or an empty matrix.
 fn dot(a: Matrix, b: Matrix) -> Float {
     let na = check_dot_shapes(a.rows, a.cols, b.rows, b.cols)
     or - 1;

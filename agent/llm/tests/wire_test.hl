@@ -7,6 +7,14 @@ fn has(hay: String, needle: String) -> Bool {
     return std::str::index_of(hay, needle) >= 0;
 }
 
+// reveal_text() is legal only inside a locus method (a whole-value
+// comparison consumes the revealed secret in the one statement).
+locus CredCheck {
+    fn reveals(cred: std::secret::Credential, want: String) -> Bool {
+        return cred.reveal_text() == want;
+    }
+}
+
 fn main() {
     // ----- anthropic body: model / max_tokens / system / messages -----
     let req = llm::LlmRequest {
@@ -116,6 +124,44 @@ fn main() {
         "openai prompt_tokens from usage");
     std::test::assert_eq_int(orr.output_tokens, 3,
         "openai completion_tokens from usage");
+
+    // ----- sealed credential surface (additive, 2026-12-21) -------------
+    let unset_cred = std::secret::Credential { };
+    std::test::assert(!unset_cred.ready(),
+        "default Credential { } is not ready");
+    let ac = llm::AnthropicClient { api_key: "k-legacy" };
+    std::test::assert(!ac.credential.ready(),
+        "AnthropicClient without credential keeps api_key path");
+    let oc = llm::OpenAiClient { api_key: "k-legacy" };
+    std::test::assert(!oc.credential.ready(),
+        "OpenAiClient without credential keeps api_key path");
+
+    // `hale test` isolates HALE_VAULT_DIR per test file, so vault-backed
+    // Credentials resolve from a test-only vault entry (never hardcoded
+    // into source params or the developer's own vault).
+    let vault_dir = std::env::var("HALE_VAULT_DIR");
+    if len(vault_dir) > 0 {
+        std::io::fs::write_file(vault_dir + "/llm-ant-test", "sk-ant-sealed") or raise;
+        std::io::fs::write_file(vault_dir + "/llm-open-test", "sk-open-sealed") or raise;
+        let set_cred = std::secret::Credential { vault: "llm-ant-test" };
+        std::test::assert(set_cred.ready(),
+            "vault-backed Credential is ready");
+        let checker = CredCheck { };
+        std::test::assert(checker.reveals(set_cred, "sk-ant-sealed"),
+            "Credential.reveal_text returns the vault entry");
+        let ac_sec = llm::AnthropicClient {
+            api_key: "k-legacy",
+            credential: std::secret::Credential { vault: "llm-ant-test" }
+        };
+        std::test::assert(ac_sec.credential.ready(),
+            "AnthropicClient accepts a vault-backed credential param");
+        let oc_sec = llm::OpenAiClient {
+            api_key: "k-legacy",
+            credential: std::secret::Credential { vault: "llm-open-test" }
+        };
+        std::test::assert(oc_sec.credential.ready(),
+            "OpenAiClient accepts a vault-backed credential param");
+    }
 
     // ----- vendor error envelope ----------------------------------------
     let env = "{\"error\": {\"message\": \"bad key\", \"type\": \"auth\"}}";

@@ -36,6 +36,9 @@
 // ("sigmoid" | "relu" | "tanh" | "linear"); the model branches
 // on this in forward() and train_step().
 
+/// One dense layer's metadata record: name, input/output dims,
+/// activation name, and the Int windows (`weights_offset`/`weights_count`,
+/// `biases_offset`/`biases_count`) into the Model's flat parameter buffer.
 type Layer {
     name: String = "";
     input_dim: Int = 0;

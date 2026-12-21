@@ -24,11 +24,13 @@
 // (`ef85ed5`). The constant-time compare, hex encode, and hex
 // decode kernels live in `util.hl` / `hex.hl`.
 
+/// SHA-256 digest of `input` (delegates to `std::crypto::sha256`).
 @deterministic @no_syscall
 fn sha256(input: Bytes) -> Bytes {
     return std::crypto::sha256(input);
 }
 
+/// HMAC-SHA256 of `message` under `key` (delegates to `std::crypto::hmac_sha256`).
 @deterministic @no_syscall
 fn hmac_sha256(key: Bytes, message: Bytes) -> Bytes {
     return std::crypto::hmac_sha256(key, message);
@@ -38,11 +40,13 @@ fn hmac_sha256(key: Bytes, message: Bytes) -> Bytes {
 // hmac_sha512} (hale `045577a`, 2026-06-14; grown for exchange
 // APIs that authenticate with HMAC-SHA512). Additive contract
 // extension, 2026-07-04 status note.
+/// SHA-512 digest of `input` (delegates to `std::crypto::sha512`).
 @deterministic @no_syscall
 fn sha512(input: Bytes) -> Bytes {
     return std::crypto::sha512(input);
 }
 
+/// HMAC-SHA512 of `message` under `key` (delegates to `std::crypto::hmac_sha512`).
 @deterministic @no_syscall
 fn hmac_sha512(key: Bytes, message: Bytes) -> Bytes {
     return std::crypto::hmac_sha512(key, message);

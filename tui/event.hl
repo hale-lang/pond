@@ -12,38 +12,41 @@
 // the frame budget as the timeout, so input polling IS the
 // frame clock.
 
+/// One parsed input event: "none" | "key" | "mouse" | "paste" | "tick" |
+/// "resize" | "eof" | "quit" (quit is delivered once by Program after its loop
+/// ends, on every quit path).
 type Event {
-    // none | key | mouse | paste | tick | resize | eof | quit
-    // (quit is delivered exactly once by Program, after its
-    // loop ends, on every quit path — the teardown hook)
+    /// Event kind: "none" | "key" | "mouse" | "paste" | "tick" | "resize" | "eof" | "quit".
     kind: String = "none";
 
-    // kind == "key": char, enter, tab, backspace, esc, up,
-    // down, left, right, home, end, pgup, pgdn, insert,
-    // delete, f1..f12
+    /// kind == "key": char, enter, tab, backspace, esc, up, down, left, right,
+    /// home, end, pgup, pgdn, insert, delete, f1..f12.
     key: String = "";
-    ch: Int = 0; // codepoint when key == "char"
-    text: String = ""; // UTF-8 bytes of the char / paste payload
+    /// Codepoint when key == "char".
+    ch: Int = 0;
+    /// UTF-8 bytes of the char / paste payload.
+    text: String = "";
     ctrl: Bool = false;
     alt: Bool = false;
     shift: Bool = false;
 
-    // kind == "mouse": left, middle, right, release, move,
-    // wheel_up, wheel_down — x/y are 1-based cells.
+    /// kind == "mouse": left, middle, right, release, move, wheel_up, wheel_down.
     btn: String = "";
+    /// 1-based mouse cell column.
     x: Int = 0;
+    /// 1-based mouse cell row.
     y: Int = 0;
 
-    // kind == "resize"
+    /// kind == "resize": new terminal width in columns.
     w: Int = 0;
+    /// kind == "resize": new terminal height in rows.
     h: Int = 0;
 }
 
-// Read one event, waiting up to timeout_ms for the first byte.
-// Continuation bytes of an in-flight sequence use short fixed
-// timeouts so a lone ESC keypress still resolves promptly.
 // @unbounded: one Event per decoded input sequence, handed to the caller.
 @unbounded
+/// Read one input event, waiting up to `timeout_ms` for the first byte;
+/// returns kind "none" on timeout or "eof" at stdin EOF.
 fn next_event(timeout_ms: Int) -> Event {
     let b = std::io::stdin::read_byte(timeout_ms);
     if b == -1 { return Event { kind: "none" }; }

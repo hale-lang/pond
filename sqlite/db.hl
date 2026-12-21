@@ -62,14 +62,18 @@ fn __sq_collect_row(stmt: Int) -> String {
 
 // ---- the Db service locus (CONTRACTS.md § pond/sqlite) ----
 
+/// Db — the SQLite service locus: birth opens the connection, dissolve
+/// closes it, and the SQL surface (exec / query_* / prepare / bind_* /
+/// step / finalize) is fallible(DbError).
 locus Db {
     params {
-        // SQLite path. ":memory:" (the default) is an ephemeral
-        // in-memory database; anything else is a filesystem path
-        // (created on first write if absent).
+        /// SQLite path. ":memory:" (the default) is an ephemeral
+        /// in-memory database; anything else is a filesystem path
+        /// (created on first write if absent).
         path: String = ":memory:";
 
-        // See the sentinel table in the header comment.
+        /// sqlite3* handle sentinel: -1 = not birthed, 0 = open failed,
+        /// >0 = live handle.
         conn_handle: Int = -1;
     }
 
@@ -112,10 +116,10 @@ locus Db {
         }
     }
 
-    // exec — run a non-query statement (INSERT / UPDATE / DELETE
-    // / DDL; sqlite3_exec, so multi-statement scripts separated
-    // by ';' work too). Returns rows_affected (changes()) +
-    // last_insert_rowid (0 when not an INSERT into a rowid table).
+    /// exec — run a non-query statement (INSERT / UPDATE / DELETE
+    /// / DDL; sqlite3_exec, so multi-statement scripts separated
+    /// by ';' work too). Returns rows_affected (changes()) +
+    /// last_insert_rowid (0 when not an INSERT into a rowid table).
     fn exec(sql: String) -> ExecResult fallible(DbError) {
         self.__ensure_open() or raise;
         let rc = lotus_sqlite_exec(self.conn_handle, sql);
@@ -132,10 +136,10 @@ locus Db {
         };
     }
 
-    // query_one — run a SELECT, return the first row's columns as
-    // tab-separated Row.data. Zero rows fails with kind="no_row"
-    // (so callers don't get a silent empty string back); extra
-    // rows beyond the first are discarded by the finalize.
+    /// query_one — run a SELECT, return the first row's columns as
+    /// tab-separated Row.data. Zero rows fails with kind="no_row"
+    /// (so callers don't get a silent empty string back); extra
+    /// rows beyond the first are discarded by the finalize.
     fn query_one(sql: String) -> Row fallible(DbError) {
         let stmt = self.prepare(sql) or raise;
         let rc = lotus_sqlite_step(stmt);
@@ -161,10 +165,10 @@ locus Db {
         return Row { data: data };
     }
 
-    // query_all — run a SELECT, return every row as newline-
-    // separated rows of tab-separated columns. An empty result
-    // set is a SUCCESSFUL return with csv == "" (no rows is not
-    // an error — distinct from query_one's "no_row" fail).
+    /// query_all — run a SELECT, return every row as newline-
+    /// separated rows of tab-separated columns. An empty result
+    /// set is a SUCCESSFUL return with csv == "" (no rows is not
+    /// an error — distinct from query_one's "no_row" fail).
     fn query_all(sql: String) -> Rows fallible(DbError) {
         let stmt = self.prepare(sql) or raise;
         let mut out = "";
@@ -189,11 +193,11 @@ locus Db {
         return Rows { csv: out };
     }
 
-    // prepare — compile a SQL statement, return the stmt handle
-    // (the address of the underlying sqlite3_stmt*). Callers pass
-    // it to bind_* / step / finalize. Every prepared handle must
-    // reach finalize exactly once (step's "no_row" does NOT
-    // auto-finalize).
+    /// prepare — compile a SQL statement, return the stmt handle
+    /// (the address of the underlying sqlite3_stmt*). Callers pass
+    /// it to bind_* / step / finalize. Every prepared handle must
+    /// reach finalize exactly once (step's "no_row" does NOT
+    /// auto-finalize).
     fn prepare(sql: String) -> Int fallible(DbError) {
         self.__ensure_open() or raise;
         let stmt = lotus_sqlite_prepare(self.conn_handle, sql);
@@ -211,6 +215,9 @@ locus Db {
     // bind_text / bind_int — bind a parameter on a prepared
     // statement. idx is 1-indexed (sqlite convention; columns are
     // 0-indexed — also sqlite convention).
+
+    /// bind_text — bind a text parameter to a prepared statement
+    /// (idx is 1-indexed, sqlite convention).
     fn bind_text(stmt: Int, idx: Int, val: String) -> () fallible(DbError) {
         let rc = lotus_sqlite_bind_text(stmt, idx, val);
         if rc != 0 {
@@ -222,6 +229,8 @@ locus Db {
         }
     }
 
+    /// bind_int — bind an integer parameter to a prepared statement
+    /// (idx is 1-indexed, sqlite convention).
     fn bind_int(stmt: Int, idx: Int, val: Int) -> () fallible(DbError) {
         let rc = lotus_sqlite_bind_int(stmt, idx, val);
         if rc != 0 {
@@ -233,12 +242,12 @@ locus Db {
         }
     }
 
-    // step — advance a prepared statement one row. SQLITE_ROW
-    // returns the row's columns as tab-separated Row.data;
-    // SQLITE_DONE fails with kind="no_row" so a caller's loop
-    // terminates on a check rather than a sentinel. Engine errors
-    // (busy / constraint / io / ...) fail with the matching kind
-    // + raw sqlite_code.
+    /// step — advance a prepared statement one row. SQLITE_ROW
+    /// returns the row's columns as tab-separated Row.data;
+    /// SQLITE_DONE fails with kind="no_row" so a caller's loop
+    /// terminates on a check rather than a sentinel. Engine errors
+    /// (busy / constraint / io / ...) fail with the matching kind
+    /// + raw sqlite_code.
     fn step(stmt: Int) -> Row fallible(DbError) {
         let rc = lotus_sqlite_step(stmt);
         if rc == 101 { // SQLITE_DONE
@@ -258,10 +267,10 @@ locus Db {
         return Row { data: __sq_collect_row(stmt) };
     }
 
-    // finalize — release a prepared statement. Reports the error
-    // of the most recent failed step (sqlite semantics), so a
-    // bind-step-finalize chain that discards step errors still
-    // surfaces them here.
+    /// finalize — release a prepared statement. Reports the error
+    /// of the most recent failed step (sqlite semantics), so a
+    /// bind-step-finalize chain that discards step errors still
+    /// surfaces them here.
     fn finalize(stmt: Int) -> () fallible(DbError) {
         let rc = lotus_sqlite_finalize(stmt);
         if rc != 0 {

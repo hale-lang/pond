@@ -55,7 +55,9 @@
 // Handler interface satisfaction is structural: NotFound404
 // has a `handle(ctx: Context) -> Response` method whose
 // signature matches `router::Handler.handle`.
+/// Default 404 handler: a plain "not found" body with status 404.
 locus NotFound404 {
+    /// Return the 404 "not found" response.
     fn handle(ctx: Context) -> Response {
         return Response {
             status: 404,
@@ -139,16 +141,16 @@ fn __router_to_http(r: Response) -> std::http::Response {
     };
 }
 
+/// Route table + dispatch loop: register routes and middleware, then
+/// dispatch a request through the onion chain (also satisfies
+/// std::http::Handler via `handle`).
 locus Router {
     params {
-        // Consumer-overridable 404 handler. Default is a
-        // Handler-shaped NotFound404 locus that returns plain
-        // "not found" with status 404.
+        /// Consumer-overridable 404 handler (default NotFound404).
         not_found: Handler = NotFound404 { };
-        // Route + middleware storage. Child loci default-
-        // initialized at Router birth; their dissolves fire
-        // when the Router's enclosing scope exits.
+        /// Route storage; child locus default-initialized at birth.
         entries: EntryList = EntryList { };
+        /// Middleware storage; child locus default-initialized at birth.
         mws: MwList = MwList { };
     }
 
@@ -159,6 +161,7 @@ locus Router {
     // the Handler interface at this method-arg site, then again
     // into the RouteEntry literal's interface-typed field —
     // both coerce sites work at HEAD (2026-06-12).
+    /// Register a route; `method` is uppercased, `pattern` kept as written.
     fn add(method: String, pattern: String, h: Handler) {
         self.entries.push(RouteEntry {
             method: std::str::upper(method),
@@ -171,6 +174,7 @@ locus Router {
     // 2026-06-12: `use` parses as a method name at HEAD (the
     // reserved-word collision the 2026-05-16 `use_mw` rename
     // dodged does not fire in method position).
+    /// Register a middleware, run before and after the matched handler.
     fn use(m: Middleware) {
         self.mws.push(m);
     }
@@ -181,6 +185,8 @@ locus Router {
     // middleware-route-middleware chain, returns the
     // std::http::Response (after boundary conversion from the
     // local Response shape).
+    /// Run the middleware-route-middleware chain for `req` and return
+    /// the std::http::Response.
     fn dispatch(req: std::http::Request) -> std::http::Response {
         let ctx = Context {
             req: req,
@@ -200,6 +206,7 @@ locus Router {
     // direct delegate to dispatch — the indirection is here
     // so the interface signature matches without callers
     // having to know about the dispatch name.
+    /// std::http::Handler satisfaction: a direct delegate to dispatch.
     fn handle(req: std::http::Request) -> std::http::Response {
         return self.dispatch(req);
     }

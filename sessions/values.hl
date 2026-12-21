@@ -12,12 +12,14 @@ import "../_util/kvpack" as kv;
 // Catalog pattern 6.
 
 // Lookup. Returns "" for absent keys (sentinel shape).
+/// Look `key` up in `Session.data`; "" when absent.
 fn get_value(s: Session, key: String) -> String {
     let k = kv::KvPack { };
     return k.get(s.data, key);
 }
 
 // Pure setter — returns a new Session with the key set to val.
+/// Return a new Session with `key` set to `val` in `data` (pure).
 fn set_value(s: Session, key: String, val: String) -> Session {
     let k = kv::KvPack { };
     return Session { id: s.id, data: k.set(s.data, key, val) };

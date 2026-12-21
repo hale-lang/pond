@@ -74,6 +74,7 @@ fn __payload_expires_at(payload: Bytes) -> Int {
 // Wrap the payload + HMAC into the final cookie *value* (the
 // part that lives after `Name=`). The full Set-Cookie header is
 // assembled by `write` in store.hl.
+/// Wrap payload + HMAC into the cookie value `<base64(payload)>.<base64(mac)>`.
 fn encode_cookie_value(payload: Bytes, mac: Bytes) -> String {
     let p64 = std::text::base64::encode(payload);
     let m64 = std::text::base64::encode(mac);
@@ -85,6 +86,8 @@ fn encode_cookie_value(payload: Bytes, mac: Bytes) -> String {
 // mac_bytes). Returns a sentinel where either Bytes is empty on
 // shape failure; callers detect that and produce a
 // `SessionError { kind: "malformed" }`.
+/// A decoded cookie value split into its payload and mac bytes; ok is
+/// false on shape failure.
 type CookieParts {
     payload: Bytes;
     mac: Bytes;
@@ -115,6 +118,8 @@ fn __decode_cookie_value(value: String) -> CookieParts {
 // value. Cookie headers are `name=value; name2=value2; ...`. We
 // don't import the full RFC 6265 parser — we just walk `; `-
 // joined pairs and return the first match. Empty on absent.
+/// Pull the value of the `session=` pair out of a Cookie header, or
+/// "" when absent.
 fn extract_session_cookie(cookie_header: String) -> String {
     let total = len(cookie_header);
     if total <= 0 { return ""; }

@@ -25,6 +25,8 @@
 // stay value-shaped (no locus refs) so a Context can be passed
 // freely between fns and through interface vtable calls.
 
+/// Per-request capture state: the raw query string under `qs` plus the
+/// bounded parallel path-key / path-value capture pairs.
 type RouteParams {
     qs: String = "";
     path_keys: bounded[String; 8];
@@ -43,6 +45,8 @@ type RouteParams {
 // `ctx.req.path` is the RAW request target including any
 // query string; the matcher strips it for route matching and
 // `ctx.params.qs` carries the query half.
+/// Per-request bundle threaded through the middleware chain into the
+/// matched handler: the raw `req` plus the `params` captures.
 type Context {
     req: std::http::Request;
     params: RouteParams;
@@ -61,6 +65,8 @@ type Context {
 // at the std::http::Server boundary; the conversion is one
 // field-equal struct-literal copy (see FRICTION.log
 // "response-in-fn-ptr-field" for the refreshed status).
+/// pond/router's local Response shape (status, content type, CRLF
+/// header lines, body); converted to std::http::Response at the Server.
 type Response {
     status: Int = 200;
     content_type: String = "text/plain";

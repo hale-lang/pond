@@ -229,7 +229,7 @@ locus JsPuller {
         pull_no: Int = 0;
         pulling: Bool = false;
         left: Int = 0;
-        deadline_ns: Int = 0;
+        deadline: Duration = 0ns;
         // messages delivered to this puller, and pulls refused (503) in
         // a row: back to 0 once one is answered
         received: Int = 0;
@@ -270,14 +270,14 @@ locus JsPuller {
         self.pulling = true;
         self.left = n;
         let wait_ms = if expires_ms > 0 { expires_ms } else { 0 };
-        self.deadline_ns = std::time::monotonic_ns() + (wait_ms + 2000) * 1000000;
+        self.deadline = std::time::monotonic() + (wait_ms + 2000) * 1ms;
     }
 
     /// Whether to fetch again: no pull is open (its batch came, or the
     /// server ended it), or the open one is past its expiry and 2 s more
     /// with no word from the server.
     fn wants_pull() -> Bool {
-        return !self.pulling || std::time::monotonic_ns() > self.deadline_ns;
+        return !self.pulling || std::time::monotonic() > self.deadline;
     }
 
     /// Whether `m` arrived on this puller's inbox.

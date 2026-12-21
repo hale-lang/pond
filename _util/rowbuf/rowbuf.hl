@@ -23,14 +23,14 @@
 //     let field = rows.nth_field(row, 2);
 //     let updated = rows.remove_row(buf, "row_id_to_drop");
 
+/// Tab+newline row buffer iteration: field, row and count helpers.
 locus RowBuf {
     params { }
 
-    // nth_field(row, n) -- 0-indexed tab-separated field
-    // extraction. Strips a trailing `\n` from the last field
-    // (so callers can pass a `\n`-terminated row from a `\n`-
-    // delimited buffer without separate trimming). Returns ""
-    // if `n` is out of range or `row` is empty.
+    /// 0-indexed tab-separated field extraction. Strips a trailing `\n`
+    /// from the last field (so callers can pass a `\n`-terminated row
+    /// from a `\n`-delimited buffer without separate trimming). Returns
+    /// "" if `n` is out of range or `row` is empty.
     fn nth_field(row: String, n: Int) -> String {
         let row_len = len(row);
         if row_len == 0 {
@@ -64,11 +64,10 @@ locus RowBuf {
         return "";
     }
 
-    // remove_row(buf, target_first_field) -- return `buf` with
-    // the row whose first tab-separated field equals
-    // `target_first_field` removed. Rows are `\n`-delimited.
-    // Returns `buf` unchanged if no row matches.
-    // @unbounded: rebuilds the buffer, bounded by the input string's row count.
+    /// Return `buf` with the row whose first tab-separated field equals
+    /// `target_first_field` removed. Rows are `\n`-delimited. Returns
+    /// `buf` unchanged if no row matches.
+    /// @unbounded: rebuilds the buffer, bounded by the input string's row count.
     @unbounded
     fn remove_row(buf: String, target_first_field: String) -> String {
         let total = len(buf);
@@ -100,8 +99,8 @@ locus RowBuf {
         return out;
     }
 
-    // row_count(buf) -- number of `\n`-delimited rows. A trailing
-    // newline does NOT inflate the count.
+    /// Number of `\n`-delimited rows. A trailing newline does NOT
+    /// inflate the count.
     fn row_count(buf: String) -> Int {
         let total = len(buf);
         if total <= 0 { return 0; }
@@ -120,8 +119,8 @@ locus RowBuf {
         return n;
     }
 
-    // nth_row(buf, idx) -- 0-indexed `\n`-delimited row. Returns
-    // "" if `idx` is out of range. Trailing `\n` is stripped.
+    /// 0-indexed `\n`-delimited row. Returns "" if `idx` is out of
+    /// range. Trailing `\n` is stripped.
     fn nth_row(buf: String, idx: Int) -> String {
         let total = len(buf);
         if total <= 0 { return ""; }

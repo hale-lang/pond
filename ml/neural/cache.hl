@@ -26,16 +26,17 @@ import "../../math/matrix" as mat;
 // `get_vec(slot, length)` walks the layer-by-layer schedule and
 // re-derives the offset. Costs O(layer_count) per call; fine.
 
-// `OffsetTable` — parallel Int vec recording each cache slot's
-// starting offset inside FwdCache. Sibling to FwdCache so each
-// `train_step` invocation gets its own pair (both let-bound on
-// the Model.train_step frame; both dissolve at fn exit).
+/// Parallel Int vec recording each cache slot's starting offset inside
+/// FwdCache (a sibling pair let-bound per `train_step` invocation).
 @form(vec)
 locus OffsetTable {
     params { }
     capacity { heap data of Int; }
 }
 
+/// Flat Float buffer for cached forward-pass vectors, pushed in
+/// declaration order (slot 0 input, then per-layer z and a); read back
+/// via `cache_vec_from`.
 @form(vec)
 locus FwdCache {
     params { }
@@ -43,6 +44,7 @@ locus FwdCache {
 
     // @unbounded: one push per layer slot, bounded by the model's layer count.
     @unbounded
+    /// Append every element of `v` to the cache (one layer slot).
     fn push_vec(v: mat::Matrix) {
         let n = v.len();
         let mut i = 0;
@@ -54,14 +56,9 @@ locus FwdCache {
     }
 }
 
-// Re-extract a cached vector slice as a fresh `length x 1`
-// Matrix. Caller-side knows the schedule (input_dim, then
-// per-layer (output_dim, output_dim)) and passes the matching
-// offset + length. Free fn (was `FwdCache.get_vec_from`) per
-// the m90 enforcement; the unused `get_vec(slot, length)`
-// documentation-anchor method was dropped in the same pass —
-// Model.train_step keeps its own offset bookkeeping in the
-// OffsetTable.
+/// Re-extract a cached vector slice as a fresh `length x 1` Matrix.
+/// Caller knows the schedule (input_dim, then per-layer output_dim)
+/// and passes the matching offset + length from its OffsetTable.
 fn cache_vec_from(cache: FwdCache, offset: Int, length: Int) -> mat::Matrix {
     let m = mat::zeros(length, 1);
     let mut i = 0;

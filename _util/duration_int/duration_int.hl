@@ -30,20 +30,19 @@
 //     let s  = di.now_seconds();      // monotonic clock as Int seconds
 //     let ns = di.to_ns(some_duration);  // Duration -> Int ns
 
-// DurationInt -- namespace lotus.
+/// Duration -> Int ns conversion + monotonic-seconds helper names.
 locus DurationInt {
     params { }
 
-    // to_ns(d) -- Duration -> Int nanoseconds. Strips the trailing
-    // "ns" suffix and parses the integer. 0 on parse failure (the
-    // failure modes in the original sites all treat 0 as a benign
-    // "first window" sentinel).
-    //
-    // Note: prefer `now_ns()` over `to_ns(std::time::monotonic())` —
-    // now_ns() goes through `std::time::monotonic_ns()` directly,
-    // skipping the to_string + parse_int round-trip and the
-    // intermediate String allocation that surfaces in
-    // allocation profilers (~410 events/sec at 60fps WS recv).
+    /// Duration -> Int nanoseconds. Strips the trailing "ns" suffix and
+    /// parses the integer. 0 on parse failure (the failure modes in the
+    /// original sites all treat 0 as a benign "first window" sentinel).
+    ///
+    /// Note: prefer `now_ns()` over `to_ns(std::time::monotonic())` —
+    /// now_ns() goes through `std::time::monotonic_ns()` directly,
+    /// skipping the to_string + parse_int round-trip and the
+    /// intermediate String allocation that surfaces in allocation
+    /// profilers (~410 events/sec at 60fps WS recv).
     fn to_ns(d: Duration) -> Int {
         let s = to_string(d);
         let s_len = len(s);
@@ -58,24 +57,24 @@ locus DurationInt {
         return std::str::parse_int(num) or 0;
     }
 
-    // to_seconds(d) -- Duration -> whole seconds (integer divide).
+    /// Duration -> whole seconds (integer divide).
     fn to_seconds(d: Duration) -> Int {
         return self.to_ns(d) / 1000000000;
     }
 
-    // now_ns() -- monotonic clock as Int ns. Routes through the
-    // substrate's `std::time::monotonic_ns()` primitive (no
-    // String allocation). Same syscall as
-    // `std::time::monotonic()` (clock_gettime(CLOCK_MONOTONIC));
-    // the only difference is the return type.
+    /// Monotonic clock as Int ns. Routes through the substrate's
+    /// `std::time::monotonic_ns()` primitive (no String allocation).
+    /// Same syscall as `std::time::monotonic()`
+    /// (clock_gettime(CLOCK_MONOTONIC)); the only difference is the
+    /// return type.
     fn now_ns() -> Int {
         return std::time::monotonic_ns();
     }
 
-    // now_seconds() -- monotonic clock as whole seconds. Suitable
-    // for stamping expiry deadlines that need to outlive a single
-    // event-loop step (but NOT across process restarts -- the
-    // monotonic origin resets on reboot/exec).
+    /// Monotonic clock as whole seconds. Suitable for stamping expiry
+    /// deadlines that need to outlive a single event-loop step (but NOT
+    /// across process restarts -- the monotonic origin resets on
+    /// reboot/exec).
     fn now_seconds() -> Int {
         return self.now_ns() / 1000000000;
     }

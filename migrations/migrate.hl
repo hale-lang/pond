@@ -70,6 +70,8 @@ import "../db" as db;
 //   s.add(1, "create_posts", "CREATE TABLE posts (...)");
 //   s.add_rev(2, "add_comments", "CREATE TABLE comments (...)",
 //             "DROP TABLE comments");
+/// The registered migration set, in declared order (versions must be
+/// strictly ascending); inject into a Migrator to run it.
 @form(vec)
 locus Migrations {
     params {
@@ -77,13 +79,13 @@ locus Migrations {
     }
     capacity { heap data of Migration; }
 
-    // add — register a forward-only (irreversible) migration.
+    /// Register a forward-only (irreversible) migration.
     fn add(version: Int, name: String, up_sql: String) {
         self.push(Migration { version: version, name: name, up_sql: up_sql });
         self.n = self.n + 1;
     }
 
-    // add_rev — register a reversible migration.
+    /// Register a reversible migration (with down_sql).
     fn add_rev(version: Int, name: String, up_sql: String, down_sql: String) {
         self.push(Migration {
             version: version,
@@ -94,18 +96,24 @@ locus Migrations {
         self.n = self.n + 1;
     }
 
+    /// Number of registered migrations.
     fn count() -> Int { return self.n; }
 
-    // entry — the i-th registration (zero Migration out of range).
+    /// The i-th registration (zero Migration out of range).
     fn entry(i: Int) -> Migration {
         return self.get(i) or Migration { };
     }
 }
 
+/// Runs a registered migration set against an injected db::DbDriver:
+/// up / down / steps / goto / force, each step one transaction.
 locus Migrator {
     params {
+        /// Injected db::DbDriver (pq::PgConn / pq::PgPool / sqlite::Driver).
         driver: db::DbDriver; // injected: pq::PgConn / pq::PgPool / sqlite::Driver
+        /// Injected migration set, built in a main/lifecycle frame.
         set: Migrations; // injected: built in a main/lifecycle frame
+        /// False silences the per-step narration (unit-test construction).
         verbose: Bool = true; // false = silent (unit-test construction)
     }
 
@@ -114,6 +122,7 @@ locus Migrator {
     // bringup. The applied_at default is the one piece of
     // backend-specific DDL: postgres gets a real timestamptz;
     // sqlite (no now(), no timestamptz) gets an ISO text stamp.
+    /// Create (or upgrade) the schema_migrations tracking table.
     fn ensure() -> () fallible(MigrationError) {
         let mut applied_at_ddl = "applied_at timestamptz NOT NULL DEFAULT now()";
         if self.driver.backend() == "sqlite" {
@@ -153,6 +162,7 @@ locus Migrator {
 
     // current_version — highest applied version, 0 if none (or if
     // the tracking table doesn't exist yet).
+    /// Highest applied version (0 when none is recorded).
     fn current_version() -> Int {
         let r = self.driver.query_one(
             "SELECT coalesce(max(version),0) FROM schema_migrations");
@@ -161,6 +171,7 @@ locus Migrator {
     }
 
     // dirty — true if an earlier run left dirty rows (see header).
+    /// True when an earlier run left dirty marker rows behind.
     fn dirty() -> Bool {
         let r = self.driver.query_one(
             "SELECT count(*) FROM schema_migrations WHERE dirty = 1");
@@ -170,6 +181,7 @@ locus Migrator {
     }
 
     // pending — how many registered migrations up() would apply.
+    /// How many registered migrations up() would still apply.
     fn pending() -> Int {
         let cur = self.current_version();
         let mut i = 0;
@@ -184,6 +196,8 @@ locus Migrator {
 
     // up — apply every pending migration in ascending order.
     // Returns the count applied (0 = already current).
+    /// Apply every pending migration in ascending order; returns the
+    /// count applied (0 when already current).
     fn up() -> Int fallible(MigrationError) {
         self.__pre() or raise;
         let n = self.__up_to(self.__last_version(), 1000000000)
@@ -194,6 +208,8 @@ locus Migrator {
 
     // down — revert the n most recent applied migrations (newest
     // first). Returns the count reverted; n <= 0 is a no-op.
+    /// Revert the n most recent applied migrations (newest first);
+    /// returns the count reverted.
     fn down(n: Int) -> Int fallible(MigrationError) {
         if n <= 0 { return 0; }
         self.__pre() or raise;
@@ -205,6 +221,8 @@ locus Migrator {
     // steps — ezdb-style signed stepper: positive applies the next
     // n pending, negative reverts the last |n| applied. Returns
     // the count actually run (may be < |n| at either end).
+    /// Signed stepper: positive applies the next n pending, negative
+    /// reverts the last |n| applied; returns the count actually run.
     fn steps(n: Int) -> Int fallible(MigrationError) {
         if n == 0 { return 0; }
         self.__pre() or raise;
@@ -222,6 +240,8 @@ locus Migrator {
     // goto — migrate (up or down) to exactly version v. v must be
     // 0 (revert everything) or a registered version. Returns the
     // count of steps run.
+    /// Migrate up or down to exactly version v (0 reverts everything);
+    /// returns the count of steps run.
     fn goto(v: Int) -> Int fallible(MigrationError) {
         self.__pre() or raise;
         if v != 0 && !self.__has(v) {
@@ -253,6 +273,9 @@ locus Migrator {
     // and clears every dirty marker; the SCHEMA itself is not
     // touched — the operator has already reconciled it by hand.
     // Deliberately not gated on dirty() and takes no advisory lock.
+    /// Manual repair hatch: declare the schema to be at version v,
+    /// deleting tracking rows above v and clearing dirty markers (the
+    /// schema itself is not touched).
     fn force(v: Int) -> () fallible(MigrationError) {
         self.ensure() or raise;
         let b = self.driver.begin();

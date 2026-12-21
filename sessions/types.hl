@@ -23,6 +23,8 @@
 //      — the lib family converged on tab-separated for the same
 //      reason. (Logged as a duplicate-suspected candidate in
 //      FRICTION.log.)
+/// One signed session: `id` is an opaque caller-chosen identifier and
+/// `data` is a tab-separated key=value pack (use get_value/set_value).
 type Session {
     id: String = "";
     data: String = "";
@@ -40,6 +42,8 @@ type Session {
 //                 verification path couldn't reconcile
 //   "expired"   — payload's TTL deadline is in the past relative
 //                 to the SessionStore's monotonic clock
+/// fallible(SessionError) payload for every fallible surface here:
+/// `kind` is "missing", "malformed", "tampered" or "expired".
 type SessionError {
     kind: String = "";
 }

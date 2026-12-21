@@ -1,76 +1,26 @@
-// pond/supervisor — Supervisor locus
-//
-// Erlang OTP-style supervision tree on top of Hale's built-in
-// on_failure + recovery primitives (spec/runtime.md § Recovery
-// primitives, F.9 Collapse vs explosion).
-//
-// CONTRACTS.md declares:
-//
-//   locus Supervisor {
-//       params { strategy: SupStrategy; max_restarts: Int = 3;
-//                window_seconds: Int = 60; }
-//       fn add_child(spec: ChildSpec, child: LocusRef) -> ();
-//       // on_failure machinery routes through the strategy
-//   }
-//
-// Contract deviations (logged in FRICTION.log):
-//
-//   1. `child: LocusRef` is not a user-typeable parameter in v1 —
-//      LocusRef is the C-ABI shape used internally for `self.children`
-//      iteration and recovery-op args. The Hale-shape equivalent
-//      is "instantiate the child inside the Supervisor's run() so
-//      accept() registers it." add_child here records ONLY the
-//      ChildSpec keyed by name; the child itself joins via the
-//      normal accept(c: Worker) lifecycle.
-//
-//   2. Single accept type per F.11 — Supervisor accepts the
-//      provided `Worker` locus (see worker.hl). Heterogeneous
-//      child types require waiting on v1.x multi-accept syntax.
-//
-//   3. `for c in self.children { restart(c); }` (the natural
-//      one_for_all body) is untested in the v1 fixture set; the
-//      strategy branch attempts it and falls back to bubble() with
-//      a friction note if the runtime rejects iter-then-restart.
-//
-// Pattern: Service locus (catalog #3) — full lifecycle wires up
-// the spec table on birth, accept registers children, on_failure
-// dispatches per strategy, drain/dissolve flush counters cleanly.
-
+/// Erlang OTP-style supervisor over Hale's on_failure + recovery primitives:
+/// records ChildSpecs with add_child, accepts Worker children, and routes each
+/// failure per `strategy` behind a restart-intensity gate.
 locus Supervisor {
     params {
-        // Strategy — applied uniformly on every child failure unless
-        // a ChildSpec's `restart` field downgrades the response
-        // (e.g. "temporary" never restarts even under one_for_one).
+        /// Strategy applied uniformly on every child failure unless a
+        /// ChildSpec's `policy` downgrades the response.
         strategy: SupStrategy;
 
         // max_restarts / window_seconds — Erlang-style intensity gate.
         // If more than `max_restarts` child failures occur within
         // `window_seconds`, the supervisor itself escalates via
-        // bubble(err) instead of continuing to restart. Defaults
-        // (3 in 60s) match Erlang OTP's traditional MaxR/MaxT.
+        // bubble(err) instead of continuing to restart.
+        /// Failures permitted within `window_seconds` before the supervisor
+        /// bubbles; defaults to Erlang OTP's 3-in-60s.
         max_restarts: Int = 3;
+        /// Length of the restart-intensity window in seconds.
         window_seconds: Int = 60;
 
-        // Internal restart-window bookkeeping. Initialized in birth();
-        // updated on every on_failure entry.
-        //
-        //   restart_count    — failures since window_start_ns
-        //   window_start_ns  — monotonic timestamp of the current
-        //                      window's first failure. 0 = no window
-        //                      open yet.
-        //   children_seen    — running counter; used both as the next
-        //                      birth_order to assign in accept() and
-        //                      as a hint for "did rest_for_one have
-        //                      any later siblings to restart."
-        //   spec_count       — number of ChildSpec entries recorded
-        //                      via add_child().
-        //   spec_names       — newline-separated names of recorded
-        //                      ChildSpecs; index matches spec_restarts.
-        //   spec_restarts    — newline-separated restart policies
-        //                      ("permanent" / "transient" / "temporary"),
-        //                      one per line, parallel to spec_names.
+        // Internal restart-window bookkeeping.
         restart_count: Int = 0;
-        window_start_ns: Int = 0;
+        window_start: Duration = 0ns;
+        has_window: Bool = false;
         children_seen: Int = 0;
         spec_count: Int = 0;
         spec_names: String = "";
@@ -80,9 +30,8 @@ locus Supervisor {
     birth() {
         // The supervisor is ready to receive accept()/add_child()
         // calls immediately. Window bookkeeping initializes lazily
-        // — the first failure populates window_start_ns rather
-        // than birth() pinning a start time the supervisor may
-        // never use.
+        // — the first failure populates window_start rather than
+        // birth() pinning a start time the supervisor may never use.
         let _ = self.strategy.kind;
     }
 
@@ -119,6 +68,8 @@ locus Supervisor {
     // policy lookup is O(N) per failure. For supervisor child
     // counts in the typical Erlang range (single-digit to low
     // hundreds) this is negligible.
+    /// Record the per-child restart policy for `child_name` in the spec table
+    /// (call before spawn_worker so on_failure can look it up by name).
     fn add_child(spec: ChildSpec, child_name: String) {
         let _ = child_name;
         if self.spec_count == 0 {
@@ -149,6 +100,9 @@ locus Supervisor {
     // gives deterministic "this child will violate on its first
     // birth" behavior; production callers leave it false and route
     // real failures through Worker.fail(reason).
+    /// Instantiate a Worker child inside the supervisor's own method body so
+    /// accept(c: Worker) registers it; the `fail_on_birth` flag is a
+    /// deterministic test/demo hook.
     fn spawn_worker(name: String, kind: String, payload: String,
         fail_on_birth: Bool) {
             Worker {
@@ -163,6 +117,8 @@ locus Supervisor {
     // spec table. Returns "permanent" if the child wasn't registered
     // (matches the Erlang default for unregistered children, which
     // is the safe restart-everything posture).
+    /// Find a child's restart policy in the spec table; "permanent" if the
+    /// child wasn't registered.
     fn lookup_restart(child_name: String) -> String {
         if self.spec_count == 0 {
             return "permanent";
@@ -203,23 +159,27 @@ locus Supervisor {
     // restart again.
     //
     // Semantics:
-    //   - If no window is open (window_start_ns == 0) or the current
-    //     monotonic time is more than window_seconds past window_start,
-    //     open a fresh window starting now and count this failure
-    //     as the first.
+    //   - If no window is open (has_window is false) or the current
+    //     monotonic reading is more than window_seconds past
+    //     window_start, open a fresh window starting now and count
+    //     this failure as the first.
     //   - Otherwise increment the existing window's count and compare
     //     to max_restarts.
+    //
+    // Timer state is a native Duration (std::time::monotonic), so the
+    // window age is a Duration subtraction compared against
+    // `window_seconds * 1s` — no Int nanosecond arithmetic.
+    /// Erlang-style restart-intensity gate: opens a fresh window when none is
+    /// open or the last expired, else increments the count; false when the
+    /// window's count exceeds `max_restarts` (the caller should bubble).
     fn intensity_check() -> Bool {
-        // `std::time::monotonic_ns() -> Int` (shipped 2026-05-21)
-        // returns the raw i64 nanosecond reading, retiring the
-        // stringify-and-parse Duration→Int shim this lib used to
-        // take from pond/_util/duration_int (import dropped
-        // 2026-06-12 — one less lib for consumers to vendor).
-        let now_sec = std::time::monotonic_ns() / 1000000000;
-        if self.window_start_ns == 0 || (now_sec - self.window_start_ns) > self.window_seconds {
-            // Fresh window — open it at the current second and
-            // count this failure as the first.
-            self.window_start_ns = now_sec;
+        let now = std::time::monotonic();
+        let window = self.window_seconds * 1s;
+        if !self.has_window || (now - self.window_start) > window {
+            // Fresh window — open it at the current monotonic
+            // reading and count this failure as the first.
+            self.window_start = now;
+            self.has_window = true;
             self.restart_count = 1;
             return true;
         }
@@ -260,6 +220,9 @@ locus Supervisor {
     //
     // Intensity gate: if the current window's restart_count exceeds
     // max_restarts, bubble(err) regardless of strategy.
+    // Strategy dispatcher: filters by the child's ChildSpec policy
+    // ("temporary" absorbs; else intensity-gated) then dispatches per
+    // strategy.kind (one_for_one / rest_for_one / one_for_all / escalate).
     on_failure(c: Worker, err: ClosureViolation) {
         let policy = self.lookup_restart(c.name);
 
@@ -291,6 +254,8 @@ locus Supervisor {
     // Each branch fires its recovery primitive (or absorbs); no
     // explicit return is required because `restart()` / `bubble()`
     // are divergent at the language level (Never type).
+    /// Chained if/else dispatch on strategy.kind, firing restart(c) / bubble(err)
+    /// (divergent at the language level, so no explicit return is needed).
     fn route_by_strategy(c: Worker, err: ClosureViolation) {
         let kind = self.strategy.kind;
 
@@ -343,6 +308,7 @@ locus Supervisor {
     }
 }
 
-// The restart-window arithmetic reads `std::time::monotonic_ns()`
-// directly (Int ns → whole seconds by integer division); the
-// pond/_util/duration_int shim dependency was dropped 2026-06-12.
+// The restart-window arithmetic reads `std::time::monotonic()` as a
+// native Duration and compares Duration against Duration
+// (`now - window_start > window_seconds * 1s`); no pond shim and no
+// Int-nanosecond arithmetic.

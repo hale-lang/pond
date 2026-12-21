@@ -14,12 +14,9 @@ import "../../math/matrix" as mat;
 // 2026-06-12). The old `mat_nan()` / `mat_is_nan()` wrappers
 // around the matrix lib's sentinels are gone.
 
-// Magnitude of a Matrix interpreted as a flat vector (storage
-// order; same shape used by pond/math/matrix's `dot`). Returns
-// 0.0 on empty.
-//
-// Duplicate-suspected (FRICTION.log): a "magnitude / norm" helper
-// is a natural extension of pond/math/matrix's `dot`.
+/// Euclidean magnitude of a Matrix interpreted as a flat vector
+/// (storage order; same shape used by pond/math/matrix's `dot`);
+/// returns 0.0 on empty.
 fn vector_magnitude_from_matrix(m: mat::Matrix) -> Float {
     let d = mat::dot(m, m);
     if d <= 0.0 {
@@ -28,9 +25,8 @@ fn vector_magnitude_from_matrix(m: mat::Matrix) -> Float {
     return std::math::sqrt(d);
 }
 
-// Cosine similarity from a precomputed dot and the two magnitudes.
-// Returns 0.0 if either magnitude is zero (avoid NaN-flood in the
-// top-k output).
+/// Cosine similarity from a precomputed dot and the two magnitudes.
+/// Returns 0.0 if either magnitude is zero (avoids NaN in top-k).
 fn cosine_from_parts(dot: Float, mag_a: Float, mag_b: Float) -> Float {
     if mag_a == 0.0 {
         return 0.0;
@@ -41,9 +37,9 @@ fn cosine_from_parts(dot: Float, mag_a: Float, mag_b: Float) -> Float {
     return dot / (mag_a * mag_b);
 }
 
-// Find the index of the largest element in `scores`, skipping any
-// entry that equals NaN (NaN compares unequal to itself). Returns
-// -1 if every entry is NaN (everything picked) or the buf is empty.
+/// Index of the largest element in `scores`, skipping any NaN entry
+/// (already-picked rows are marked NaN). Returns -1 if every entry is
+/// NaN or the buf is empty.
 fn argmax_skipping_nan(scores: FloatBuf) -> Int {
     let n = scores.len();
     let mut best = -1;
@@ -67,19 +63,15 @@ fn argmax_skipping_nan(scores: FloatBuf) -> Int {
     return best;
 }
 
-// One row of the search output: `id\tscore\tmetadata`. Score is
-// formatted via to_string; consumers parse_float to round-trip.
+/// One row of the search output: `id\tscore\tmetadata` (score via
+/// to_string; consumers parse_float to round-trip).
 fn format_hit_row(id: String, score: Float, metadata: String) -> String {
     return id + "\t" + to_string(score) + "\t" + metadata;
 }
 
-// Build an Embedding shape-record from a Matrix vector. The Matrix
-// is serialized into a CSV-encoded string in storage order so the
-// type stays cross-seed-typeable (a Matrix field in a type record
-// crashes codegen pass A0 at v1). The Store doesn't consume
-// Embedding records directly — callers use `add(id, vector, meta)`
-// — but the type round-trips here for any consumer that wants a
-// portable record.
+/// Build an Embedding record from a Matrix vector, serializing the
+/// vector into a CSV String in storage order (a type field cannot
+/// hold a Matrix). Store itself takes the Matrix directly.
 fn embedding_from_matrix(id: String, vector: mat::Matrix, metadata: String) -> Embedding {
     let n = vector.len();
     let mut csv = "";
@@ -99,10 +91,9 @@ fn embedding_from_matrix(id: String, vector: mat::Matrix, metadata: String) -> E
     };
 }
 
-// Count comma-separated fields in `s`. An empty string is zero
-// fields; "1.0" is one field; "1.0,2.0,3.0" is three. Used by
-// `matrix_from_embedding` to size the Matrix; mirrors the inline
-// scan in `Mat.from_rows`.
+/// Count comma-separated fields in `s`. An empty string is zero
+/// fields; "1.0" is one field; "1.0,2.0,3.0" is three. Used by
+/// `to_matrix` to size the Matrix.
 fn csv_field_count(s: String) -> Int {
     let n = len(s);
     if n == 0 {
@@ -120,16 +111,9 @@ fn csv_field_count(s: String) -> Int {
     return count;
 }
 
-// Reconstruct a 1xN Matrix from an Embedding's CSV vector.
-// Inverse of `embedding_from_matrix`. Empty `vector_csv`
-// produces a 1x0 Matrix; bad cells substitute 0.0 (per
-// `mat::from_rows`).
-//
-// Free fn as of 2026-06-12: hale v0.8.2's m90 enforcement
-// (#18.6, "methods on loci may not return locus values")
-// inverted KNOWN_GOTCHAS G3 — locus-method returns of loci are
-// now REJECTED and free fns are the blessed entity-creation
-// path. Mirrors pond/math/matrix's Mat → free-fn extraction.
+/// Reconstruct a 1xN Matrix from an Embedding's CSV vector; inverse
+/// of `embedding_from_matrix`. Empty `vector_csv` produces a 1x0
+/// Matrix; bad cells substitute 0.0 (per `mat::from_rows`).
 fn to_matrix(e: Embedding) -> mat::Matrix {
     let n = csv_field_count(e.vector_csv);
     return mat::from_rows(1, n, e.vector_csv);

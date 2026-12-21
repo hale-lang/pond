@@ -31,26 +31,21 @@
 // referenced bare per the pond/websocket multi-file
 // convention — see client.hl for the same pattern.
 
+/// Server-side WebSocket connection wrapper: drives the RFC 6455 handshake on
+/// one accepted fd and exposes the same read_msg / send_text / send_binary
+/// surface as WsClient. Owner-driven: call read_msg() in a loop and inspect
+/// last_message / last_error.
 locus WsServerConn {
     params {
-        // ---- inputs ----
+        /// Accepted TCP fd to wrap (-1 before birth).
         conn_fd: Int = -1;
 
-        // Liveness cadences, mirroring WsClient (2026-06-12;
-        // std::io::tcp::set_recv_timeout + the -2 recv-timeout
-        // sentinel on recv_into):
-        //
-        //   - `ping_interval` — steady-state recv deadline. A
-        //     client silent that long gets a proactive ping.
-        //   - `pong_timeout`  — post-ping deadline; silence past
-        //     it ⇒ peer presumed dead, read_msg returns false
-        //     with last_error.kind == "timeout". Also bounds the
-        //     handshake() wait for the upgrade request.
-        //   - Either at 0 disables that deadline (recv blocks).
-        //
-        // Any inbound bytes count as liveness and re-arm
-        // `ping_interval`.
+        /// Steady-state recv deadline; a client silent that long gets a
+        /// proactive ping. 0 disables the deadline.
         ping_interval: Duration = 30s;
+        /// Post-ping deadline; silence past it means peer presumed dead and
+        /// read_msg returns false with last_error.kind == "timeout". Also
+        /// bounds the handshake() wait for the upgrade request.
         pong_timeout: Duration = 10s;
 
         // ---- internal state ----
@@ -76,6 +71,7 @@ locus WsServerConn {
         frames_sent: Int = 0;
 
         // ---- diagnostic logger ----
+        /// Diagnostic sink for trace events (default StderrWsLogger).
         logger: WsLogger = StderrWsLogger { };
 
         // recv chunk size
@@ -96,10 +92,9 @@ locus WsServerConn {
         self.connected = true;
     }
 
-    // handshake — read the client's HTTP/1.1 upgrade request,
-    // validate the Sec-WebSocket-Key, send the 101 response.
-    // Returns true on success; false on malformed / non-upgrade
-    // requests (a 400 response is sent before tearing down).
+    /// Read the client's HTTP/1.1 upgrade request, validate the
+    /// Sec-WebSocket-Key, and send the 101 response. True on success; false on
+    /// malformed / non-upgrade requests (a 400 response is sent first).
     fn handshake() -> Bool {
         let stream = std::io::tcp::Stream { conn_fd: self.conn_fd, owns_fd: false };
 
@@ -199,6 +194,9 @@ locus WsServerConn {
     // each pass of the loop is one frame of the message being read; the
     // frames of one message are what rx_buf holds
     @bounded_by(rx_buf)
+    /// Read the next application-level message into last_message (continuation
+    /// frames reassembled, ping/close handled inline); false on EOF / framing
+    /// error with last_error set.
     fn read_msg() -> Bool {
         if !self.handshake_done {
             self.last_error = WsError {
@@ -318,6 +316,8 @@ locus WsServerConn {
     // (-2 sentinel) it sends a proactive ping and gives the peer
     // `pong_timeout` to produce any traffic; a second deadline
     // expiry declares the peer dead.
+    /// One liveness-bounded recv into rx_buf; true when bytes arrived, false
+    /// when the connection is dead (last_error set, connected = false).
     fn pump_recv() -> Bool {
         // Loop-invariant hoists: this single activation lives for
         // the whole connection, so anything allocated inside the
@@ -376,6 +376,8 @@ locus WsServerConn {
     // set_recv_deadline — arm SO_RCVTIMEO on the wrapped fd.
     // d = 0 disables. A setsockopt failure degrades to the old
     // fully-blocking recv, so it is dropped rather than bubbled.
+    /// Arm SO_RCVTIMEO on the wrapped fd (d = 0 disables); a setsockopt
+    /// failure degrades to the old fully-blocking recv.
     fn set_recv_deadline(d: Duration) {
         if self.conn_fd >= 0 {
             std::io::tcp::set_recv_timeout(self.conn_fd, d) or discard;
@@ -385,14 +387,20 @@ locus WsServerConn {
     // send_text / send_binary — owner-called outbound surface, so
     // they carry `fallible(WsError)` (v0.8.1 two-channel rule).
     // Address with `or raise` / `or fail ...` / `or <substitute>`.
+    /// Send a text frame (unmasked server-shape); fails WsError on closed
+    /// connection or send failure.
     fn send_text(s: String) -> () fallible(WsError) {
         self.send_frame(1, std::bytes::from_string(s)) or raise;
     }
 
+    /// Send a binary frame (unmasked server-shape); fails WsError on closed
+    /// connection or send failure.
     fn send_binary(b: Bytes) -> () fallible(WsError) {
         self.send_frame(2, b) or raise;
     }
 
+    /// Send one server frame with `opcode` and `payload`; fails WsError
+    /// (kind "io") on a closed connection or a failed write.
     fn send_frame(opcode: Int, payload: Bytes) -> () fallible(WsError) {
         if !self.connected {
             fail WsError {
@@ -425,9 +433,8 @@ locus WsServerConn {
         };
     }
 
-    // close — graceful close frame + teardown. User-called member fn
-    // → `fallible(WsError)`; the close-frame write is best-effort
-    // (`or discard`) since teardown proceeds regardless.
+    /// Graceful close frame + teardown: best-effort close-frame write then
+    /// connected = false.
     fn close() -> () fallible(WsError) {
         if !self.connected {
             return;

@@ -6,19 +6,11 @@
 //
 // Surface contract: pond/CONTRACTS.md § pond/agent/conversation/.
 
-// Message — a single chat-history entry. `role` is one of
-// "user" / "assistant" / "system" (we don't enum-constrain at v1
-// because `role` is an opaque string the LLM vendors validate
-// downstream). `content` is the message body verbatim.
-// `ts` records when the message was appended; mirrors the
-// `ts: Time` shape from `downstream-consumer::Tick` / `downstream-consumer::Quote`
-// per the cross-cutting precedent.
-//
-// History is a bounded[Message; 128] on the Conversation locus
-// (2026-07-02, bounded[T; N] migration — previously a
-// tab-separated stream with the "no tabs in content" caveat;
-// content may now contain anything). Access via
-// `history_count()` / `history_at(i)`.
+/// A single chat-history entry. `role` is one of "user" / "assistant" /
+/// "system" (an opaque string the LLM vendors validate downstream);
+/// `content` is the message body verbatim; `ts` records when the message
+/// was appended. Retained in a bounded[Message; 128] history on the
+/// Conversation locus, read via `history_count()` / `history_at(i)`.
 type Message {
     role: String = "";
     content: String = "";

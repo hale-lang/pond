@@ -36,13 +36,24 @@
 // trigger; application logic specializes by branching on `kind` in
 // the body, or by subscribing to a bus topic from a sibling locus.
 
+/// The supervised child shape: a generic process a Supervisor accepts, with a
+/// name, kind, payload and a `fail` trigger that violates the `failed` closure.
 locus Worker {
     params {
+        /// Human-readable identifier matched against a ChildSpec in the
+        /// parent Supervisor's spec table.
         name: String = "worker";
+        /// Application-defined string the worker's user code can branch on.
         kind: String = "generic";
+        /// Application-defined payload (CSV or tab-separated by convention).
         payload: String = "";
+        /// When true, birth() fires the `failed` closure after recording
+        /// last_error (deterministic failure hook for tests and demos).
         fail_on_birth: Bool = false;
+        /// Assigned by the Supervisor at accept time (arrival index).
         birth_order: Int = 0;
+        /// Set by fail(reason) before `violate failed`; readable by the
+        /// parent's on_failure handler through the child handle.
         last_error: String = "";
     }
 
@@ -87,6 +98,8 @@ locus Worker {
     //     if some_value_error_condition {
     //         self.fail("upstream sent malformed frame") or discard;
     //     }
+    /// Signal that this worker cannot continue: sets `last_error` and violates
+    /// `failed`, so the Supervisor's on_failure runs with the child readable.
     fn fail(reason: String) fallible(ClosureViolation) {
         self.last_error = reason;
         violate failed;

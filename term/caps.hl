@@ -13,11 +13,18 @@
 //   5. TERM "dumb" → plain; contains "truecolor" → 3;
 //      contains "256color" → 2; anything else → ansi16 (1).
 
+/// Color profile 0 — plain text (no escapes).
 const PROFILE_NONE: Int = 0;
+/// Color profile 1 — ANSI 16-color.
 const PROFILE_ANSI16: Int = 1;
+/// Color profile 2 — ANSI 256-color.
 const PROFILE_ANSI256: Int = 2;
+/// Color profile 3 — 24-bit truecolor.
 const PROFILE_TRUECOLOR: Int = 3;
 
+/// Detect the color profile to use from the environment: NO_COLOR,
+/// FORCE_COLOR / CLICOLOR_FORCE, tty-ness, COLORTERM and TERM, in
+/// that precedence. Returns one of the PROFILE_* values.
 fn detect_profile() -> Int {
     if std::env::var_exists("NO_COLOR") { return 0; }
 
@@ -41,7 +48,7 @@ fn detect_profile() -> Int {
     return 1;
 }
 
-// Human-readable profile name for diagnostics.
+/// Human-readable profile name for diagnostics.
 fn profile_name(p: Int) -> String {
     if p == 0 { return "plain"; }
     if p == 1 { return "ansi16"; }

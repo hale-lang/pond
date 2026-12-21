@@ -14,6 +14,69 @@ choose their own aliases per F.25.
 
 ---
 
+## 2026-12-21 status note — hale 0.55.0 re-baseline, additive secrets, 32/33 verify, /// docs
+
+- **Zero breaking public surface changes.** Every field, param and
+  signature recorded below is unchanged; the three additions are
+  additive and default to "not set", so an existing caller keeps its
+  old behaviour verbatim:
+  - `agent/llm`: `AnthropicClient` and `OpenAiClient` take an additive
+    `credential: std::secret::Credential = std::secret::Credential { }`.
+    When `credential.ready()` it replaces `api_key` for the one wire
+    header (`x-api-key` / `Authorization: Bearer`), revealed only into
+    the wire send (one statement, `@secret` parameter, zero-reveal);
+    unset, `api_key` is used exactly as before. `agent/llm/README.md`
+    records the additive param.
+  - `sessions`: `SessionStore` takes an additive
+    `signer: std::secret::Signer = std::secret::Signer { }`. When
+    `signer.ready()` it replaces `secret` for `read` and `write`
+    through the new free fns `sign_payload_signed(signer, s,
+    now_seconds, ttl_seconds)` and `verify_cookie_with(signer,
+    cookie_header, now_seconds)` — the HMAC is computed and verified
+    by the signer, so the key never reaches this lib's code, and the
+    wire format is identical (a cookie signed under either path
+    verifies under the other when they name the same key). Unset,
+    `secret` is used exactly as before.
+- **F.66 bounded method migration** in `agent/conversation` (the
+  bounded history now uses `.count()` / `.at(i)` / `.set(...)` /
+  `.push(...)` / `.truncate(...)`), `metrics` (the bounded cells and
+  the helpers over them use `.count()` / `.at(...)`) and `router`
+  (`p.path_keys` / `p.path_vals` use `.clear()` / `.push(...)` /
+  `.count()` / `.at(i)`). Purely the `bounded[T; N]` value's own
+  methods replacing the free-fn spelling (`count(x)` / `at(x, i)` /
+  `push(x, v)` / `clear(x)`); no signature in the surface below moved.
+- **Verification on hale 0.55.0:** 32 of 33 libraries pass `hale
+  verify` with 0 findings. The only remaining finding repo-wide is the
+  upstream compiler-pinned `pq::salted_password` `@secret` deferral
+  (`PQ_DEFERRED`; the parameter is allowed by name until `pq` takes a
+  `std::secret::Credential`) — 0 errors, 0 other findings. `hale fmt
+  --check .` is clean, `hale test .` passes 149/149, 41/41 examples
+  build, and 16/16 `units/tests/rejections` fixtures refuse as intended.
+- **Internal Duration cleanup (no public surface change):**
+  - `tracing` drops its `_util/duration_int` dependency and reads
+    `std::time::monotonic_ns()` natively; `Span.start_ns` / `end_ns`
+    stay `Int` per the surface below. `_util/duration_int` remains in
+    the tree for consumers that still import it.
+  - `supervisor` and `realtime/nats` private timers are now native
+    `Duration` fields (`window_start` + `has_window` on Supervisor;
+    `latest_wait` / `latest_backoff` / `backoff` / `retry_at` /
+    `pull_deadline` / `deadline` on the nats adapter, puller and conn)
+    compared as `Duration` against `Duration`, instead of Int-ns
+    arithmetic. Internal (non-contract) fields only.
+- **Docs:** the public declarations across all 33 libraries now carry
+  `///` docs so `hale doc --sigs <lib>` surfaces clear signatures —
+  except the `units` catalogue's ~986 individual `unit` lines, left
+  un-churned; `units/quantities` (the principal quantity/point
+  declarations) carries `///` docs. `///` sits below `@unbounded` /
+  `@bounded_by` attributes and
+  never on file headers, section banners, internal `__*` helpers or
+  detached lines. Zero orphaned `///` findings in `hale verify`.
+- `COMPILER-BUGS.md` re-baselined against hale 0.55.0: every entry it
+  carried (§§1–14) was re-run from its own repro and **none
+  reproduces** — the live list is empty and the closed record is
+  condensed to a tail (`§ 1`, the forwarded let-bound locus, now gives
+  `len=3 [0]=2`, and its repro is kept at the foot of the file).
+
 ## 2026-12-19 status note — `pq`: the password by its vault entry's name
 
 - **Addition, no older surface changed:** `PgConn` and `PgPool` take
@@ -1295,11 +1358,15 @@ type Session { id: String; data: String; }  // data is tab-separated kv
 type SessionError { kind: String; }         // "tampered" | "expired" | "missing"
 
 locus SessionStore {
-    params { secret: Bytes; ttl_seconds: Int = 86400; }
+    params { secret: Bytes; ttl_seconds: Int = 86400;
+             signer: std::secret::Signer = std::secret::Signer { }; }   // additive (2026-12-21), sealed; when ready() replaces secret
     fn read(cookie_header: String) -> Session fallible(SessionError);
     fn write(s: Session) -> String;        // returns Set-Cookie value
     fn invalidate(id: String) -> String;
 }
+
+fn sign_payload_signed(signer: std::secret::Signer, s: Session, now_seconds: Int, ttl_seconds: Int) -> String;   // (2026-12-21), zero-reveal
+fn verify_cookie_with(signer: std::secret::Signer, cookie_header: String, now_seconds: Int) -> Session fallible(SessionError);   // (2026-12-21)
 
 fn get_value(s: Session, key: String) -> String;
 fn set_value(s: Session, key: String, val: String) -> Session;
@@ -1705,6 +1772,7 @@ type LlmError    { kind: String; status: Int; detail: String; }
 locus AnthropicClient {
     params { api_key: String; base_url: String = "https://api.anthropic.com";
              default_model: String = "claude-opus-4-7";
+             credential: std::secret::Credential = std::secret::Credential { };   // additive (2026-12-21), sealed; when ready() replaces api_key
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn complete(req: LlmRequest) -> LlmResponse fallible(LlmError);
     fn stream(req: LlmRequest) -> ();    // emits Chunk topic
@@ -1714,6 +1782,7 @@ locus AnthropicClient {
 locus OpenAiClient {
     params { api_key: String; base_url: String = "https://api.openai.com";
              default_model: String = "gpt-4o";
+             credential: std::secret::Credential = std::secret::Credential { };   // additive (2026-12-21), sealed; when ready() replaces api_key
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn complete(req: LlmRequest) -> LlmResponse fallible(LlmError);
     fn stream(req: LlmRequest) -> ();

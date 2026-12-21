@@ -19,28 +19,43 @@
 // palette, 16777216+rgb truecolor. attrs is a bitmask:
 // 1 bold, 2 dim, 4 italic, 8 underline, 16 reverse, 32 strike.
 
+/// One screen cell: `ch` codepoint (0 = wide-char continuation), colors in the
+/// one-Int encoding (-1 default, 0..255 palette, 16777216+rgb truecolor) and
+/// `attrs` bitmask (1 bold, 2 dim, 4 italic, 8 underline, 16 reverse, 32 strike).
 type Cell {
-    ch: Int = 32; // codepoint; 0 = wide-char continuation
+    /// Codepoint; 0 = wide-char continuation (space is the blank cell).
+    ch: Int = 32;
     fg: Int = -1;
     bg: Int = -1;
+    /// Attribute bitmask: 1 bold, 2 dim, 4 italic, 8 underline, 16 reverse, 32 strike.
     attrs: Int = 0;
 }
 
+/// Vec of Cell rows (the screen's front/back grids), owned by Screen.
 @form(vec)
 locus CellVec {
     capacity { heap items of Cell; }
 }
 
+/// Cell grid + diff renderer: widgets and App.view() write cells, and flush()
+/// diffs against the previous frame and emits minimal escape sequences in one
+/// write, wrapped in DEC 2026 synchronized-update. Coordinates are 0-based.
 locus Screen {
     params {
+        /// Grid width in columns.
         w: Int = 0;
+        /// Grid height in rows.
         h: Int = 0;
+        /// Front cell grid (what the app paints).
         cells: CellVec = CellVec { };
+        /// Back cell grid (the previously flushed frame, for diffing).
         prev: CellVec = CellVec { };
+        /// Reusable frame output builder.
         frame: std::bytes::BytesBuilder
             = std::bytes::BytesBuilder { initial_cap: 16384 };
         full_redraw: Bool = true;
-        cursor_x: Int = -1; // -1 = hidden
+        /// Cursor column; -1 means hidden.
+        cursor_x: Int = -1;
         cursor_y: Int = -1;
         // SGR emit state, valid during one flush().
         cur_fg: Int = -999;
@@ -48,10 +63,10 @@ locus Screen {
         cur_attrs: Int = -1;
     }
 
-    // Grow the grids to w*h (vec capacity is monotonic — no
-    // shrink; the logical size is w*h). Forces a full redraw.
     // @unbounded: grows the cell grid to exactly w*h and stops; bounded by the terminal size.
     @unbounded
+    /// Grow the grids to w*h (vec capacity is monotonic — no shrink; the
+    /// logical size is w*h) and force a full redraw.
     fn resize(w: Int, h: Int) {
         self.w = w;
         self.h = h;
@@ -65,7 +80,7 @@ locus Screen {
         self.full_redraw = true;
     }
 
-    // Blank every cell (space, default colors).
+    /// Blank every cell (space, default colors).
     fn clear() {
         let n = self.w * self.h;
         let mut i = 0;
@@ -75,6 +90,8 @@ locus Screen {
         }
     }
 
+    /// Write one cell at (x, y); out-of-bounds is a no-op and control chars
+    /// below 32 are clamped to space (except 0, the continuation marker).
     fn set_cell(x: Int, y: Int, ch: Int, fg: Int, bg: Int, attrs: Int) {
         if x < 0 || y < 0 || x >= self.w || y >= self.h { return; }
         let mut cp = ch;
@@ -83,9 +100,8 @@ locus Screen {
             Cell { ch: cp, fg: fg, bg: bg, attrs: attrs }) or discard;
     }
 
-    // Write a string starting at (x, y), clipped at the right
-    // edge. Decodes UTF-8; wide codepoints occupy two cells
-    // (the second marked ch=0).
+    /// Write a string starting at (x, y), clipped at the right edge. Decodes
+    /// UTF-8; wide codepoints occupy two cells (the second marked ch=0).
     fn put(x: Int, y: Int, s: String, fg: Int, bg: Int, attrs: Int) {
         let n = len(s);
         let mut i = 0;
@@ -132,12 +148,12 @@ locus Screen {
         }
     }
 
-    // Plain-style convenience.
+    /// Plain-style convenience: put with default colors and no attributes.
     fn print(x: Int, y: Int, s: String) {
         self.put(x, y, s, -1, -1, 0);
     }
 
-    // Fill a rect with a blank cell of the given background.
+    /// Fill a rect with a blank cell of the given background.
     fn fill(x: Int, y: Int, w: Int, h: Int, bg: Int) {
         let mut yy = y;
         while yy < y + h {
@@ -150,18 +166,20 @@ locus Screen {
         }
     }
 
+    /// Place the terminal cursor at (x, y) on the next flush.
     fn set_cursor(x: Int, y: Int) {
         self.cursor_x = x;
         self.cursor_y = y;
     }
 
+    /// Hide the terminal cursor (cursor_x/y = -1).
     fn hide_cursor() {
         self.cursor_x = -1;
         self.cursor_y = -1;
     }
 
-    // Diff against the previous frame and write the delta to
-    // stdout in one syscall.
+    /// Diff against the previous frame and write the delta to stdout in one
+    /// syscall, wrapped in DEC 2026 synchronized-update.
     fn flush() {
         self.frame.clear();
         self.frame.append_str("\x1b[?2026h");
@@ -225,7 +243,7 @@ locus Screen {
         std::io::stdout::write_bytes(self.frame.text_view());
     }
 
-    // Emit an SGR run only when style changes between cells.
+    /// Emit an SGR run only when style changes between cells.
     fn emit_sgr(fg: Int, bg: Int, attrs: Int) {
         if fg == self.cur_fg && bg == self.cur_bg
             && attrs == self.cur_attrs {
@@ -248,7 +266,7 @@ locus Screen {
 
 // ---- Rendering helpers (free fns) ----
 
-// Truecolor pack — same encoding as pond/term.
+/// Truecolor pack — same encoding as pond/term: 16777216 + r*65536 + g*256 + b.
 fn rgb(r: Int, g: Int, b: Int) -> Int {
     return 16777216 + r * 65536 + g * 256 + b;
 }
@@ -265,7 +283,7 @@ fn __color_sgr(base: Int, c: Int) -> String {
     return "\x1b[" + to_string(base) + ";5;" + to_string(c) + "m";
 }
 
-// Append cp's UTF-8 bytes to the builder.
+/// Append cp's UTF-8 bytes to the builder.
 fn append_codepoint(b: std::bytes::BytesBuilder, cp: Int) {
     if cp < 128 {
         b.append_u8(cp);
@@ -288,11 +306,9 @@ fn append_codepoint(b: std::bytes::BytesBuilder, cp: Int) {
     b.append_u8(128 + cp % 64);
 }
 
-// Display width of a codepoint: 0 (combining / zero-width /
-// continuation), 1, or 2 (East Asian Wide / Fullwidth, incl.
-// emoji presentation). ASCII short-circuits; everything else
-// consults the generated full-Unicode table (width.hl —
-// regenerate via tools/gen_width_table.py).
+/// Display width of a codepoint: 0 (combining / zero-width / continuation),
+/// 1, or 2 (East Asian Wide / Fullwidth, incl. emoji presentation). ASCII
+/// short-circuits; everything else consults the generated table in width.hl.
 fn char_width(cp: Int) -> Int {
     if cp == 0 { return 0; } // wide-cell continuation marker
     if cp < 32 { return 1; } // controls (set_cell clamps these)

@@ -46,49 +46,42 @@
 // `std::io::tls::connect_with` (`tls_options`); ws through `std::io::tcp::connect`.
 // IPv6 literal hosts (`[::1]`) are not parsed at v1 — see FRICTION.
 
+/// RFC 6455 WebSocket client: a synchronous, owner-driven wrapper around the
+/// socket. Open with `open()`, drive `read_msg()` in the owner's run loop to
+/// land messages in `last_message`, and send with `send_text` / `send_bytes`.
+/// Supports wss:// via std::io::tls and auto-reconnect with backoff.
 locus WsClient {
     params {
         // ---- caller-facing config (apic-style options) ----
 
+        /// ws:// or wss:// URL to dial (host[:port]/path).
         url: String = "";
+        /// Extra HTTP headers for the upgrade request, verbatim; caller
+        /// CRLF-terminates each line.
         extra_headers: String = "";
 
-        // The TLS a `wss://` URL is dialed with (std::io::tls::Options):
-        // key-exchange groups (hybrid post-quantum first where the linked
-        // OpenSSL has them), minimum version, the CA to verify the server
-        // against instead of the system's, a client certificate and key,
-        // ALPN. TLS 1.2 at least, as before.
+        /// TLS options a wss:// URL is dialed with (stdlib Options: min version,
+        /// CA, client cert/key, ALPN).
         tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
 
-        // If true, read_msg / open transparently reconnect on
-        // transient failures with the configured backoff schedule.
+        /// If true, read_msg / open transparently reconnect on transient
+        /// failures with the configured backoff schedule.
         auto_reconnect: Bool = true;
-        max_retries: Int = -1; // -1 = unlimited
+        /// Max reconnect attempts; -1 means unlimited.
+        max_retries: Int = -1;
+        /// Initial reconnect delay.
         reconnect_initial: Duration = 1s;
         reconnect_max: Duration = 30s;
 
-        // Keepalive / stale-detect cadences (enforced 2026-06-12
-        // via std::io::{tcp,tls}::set_recv_timeout + the -2
-        // recv-timeout sentinel on recv_into):
-        //
-        //   - `ping_interval` is the steady-state recv deadline.
-        //     When the peer is silent that long, read_msg sends a
-        //     proactive ping and arms `pong_timeout`.
-        //   - `pong_timeout` is the post-ping deadline. Silence
-        //     past it ⇒ peer presumed dead: the socket is torn
-        //     down and read_msg reconnects (auto_reconnect) or
-        //     returns false with last_error.kind == "timeout".
-        //   - Either at 0 disables that deadline (recv blocks,
-        //     the pre-2026-06-12 behavior).
-        //
-        // Any inbound bytes (not just a literal pong) count as
-        // liveness and re-arm `ping_interval`. `pong_timeout`
-        // also bounds the handshake-response wait in open().
+        /// Steady-state recv deadline: a peer silent that long gets a
+        /// proactive ping and `pong_timeout` is armed. 0 disables.
         ping_interval: Duration = 30s;
+        /// Post-ping deadline: silence past it means the peer is presumed dead
+        /// (timeout error, then reconnect or false). 0 disables. Also bounds
+        /// the handshake-response wait in open().
         pong_timeout: Duration = 10s;
 
-        // recv-syscall chunk size. Larger = fewer syscalls; smaller
-        // = lower latency on partial frames.
+        /// recv-syscall chunk size.
         recv_chunk: Int = 4096;
 
         // ---- internal connection state ----
@@ -98,59 +91,34 @@ locus WsClient {
         path: String = "";
         scheme: String = "";
 
-        // The byte transport (fd pair + the four ops over it) lives
-        // on a child locus, born and dissolved with this one. A
-        // reconnect re-adopts handles into the same instance, so
-        // the allocation is paid once at birth. See transport.hl.
+        /// Byte transport (fd pair + the four ops over it) as a child locus,
+        /// born and dissolved with this one; a reconnect re-adopts handles
+        /// into the same instance.
         io: WsTransport = WsTransport { };
 
         connected: Bool = false;
 
-        // Liveness state: true between "silence deadline fired,
-        // ping sent" and the next inbound byte. A second deadline
-        // expiry while set ⇒ dead peer.
         awaiting_pong: Bool = false;
 
-        // The base64 Sec-WebSocket-Key sent on the current
-        // connect (16 CSPRNG bytes via std::os::getrandom);
-        // kept to validate the server's Sec-WebSocket-Accept.
         ws_key: String = "";
 
-        // Recv accumulator (rx_buf) and fragment-reassembly buffer
-        // (frag_buf) are held as BytesBuilder child loci on
-        // WsClient via F.29 (locus-typed param fields with
-        // lifecycle cascade — 2026-05-19). They birth with the
-        // parent, dissolve with it, and recycle their underlying
-        // malloc'd buffer across every frame.
-        //
-        // Combined with std::io::*::recv_into (Phase 1) writing
-        // directly into rx_buf's tail and b.view() (Phase 2 (1))
-        // returning a non-owning Bytes for parse_frame to read,
-        // the recv hot path makes zero per-frame allocations
-        // against g_bus_payload_arena. The frag_buf's contents
-        // ARE the last delivered message's bytes — consumer
-        // reads `self.last_message.bytes` (a view) until the
-        // next data frame arrives, at which point frag_buf is
-        // cleared and re-filled in place.
+        /// Recv accumulator child locus, born and dissolved with this one.
         rx_buf: std::bytes::BytesBuilder
             = std::bytes::BytesBuilder { initial_cap: 8192 };
 
         frag_kind: String = "";
+        /// Fragment-reassembly child locus; its contents are the last delivered
+        /// message's bytes (views into it stay valid until the next data frame).
         frag_buf: std::bytes::BytesBuilder
             = std::bytes::BytesBuilder { initial_cap: 1024 };
 
-        // Scratch buffer for control-frame payloads (ping replies,
-        // close-frame echo). Held as a child so its allocation
-        // recycles across pings — no per-ping allocation churn.
-        // Capped small per RFC 6455 § 5.5 (control frames ≤ 125 B).
+        /// Scratch buffer for control-frame payloads (ping replies, close
+        /// echoes), capped small per RFC 6455 § 5.5.
         scratch_buf: std::bytes::BytesBuilder
             = std::bytes::BytesBuilder { initial_cap: 128 };
 
-        // Outbound mask fallback seed. Per-frame mask keys come
-        // from std::os::getrandom(4) (RFC 6455 § 5.3 unpredictable
-        // keys — closed 2026-06-12); this LCG state only advances
-        // on the never-in-practice getrandom failure path so a
-        // send still proceeds.
+        /// Outbound mask fallback seed (LCG), advanced only when getrandom
+        /// fails; per-frame mask keys otherwise come from std::os::getrandom.
         mask_seed: Int = 0xCAFEBABE;
 
         // ---- exposed surface (read by owner via contract) ----
@@ -162,36 +130,15 @@ locus WsClient {
         frames_sent: Int = 0;
         reconnects: Int = 0;
 
-        // ---- kernel/user RX timestamps (TLS fast-path, hale #146) ----
-        //
-        // Populated by recv_into_rx() on the TLS path: after each
-        // std::io::tls::recv_stamped_into the thread-local stamps are
-        // captured here IMMEDIATELY (errno-style — must read before any
-        // other syscall clobbers them).
-        //
-        //   - rx_kernel_ns: SO_TIMESTAMPNS kernel RX time (wire-arrival).
-        //     0 when the platform/path delivered none (no NIC software
-        //     RX timestamping on this path — e.g. some tun/veth devices).
-        //   - rx_user_ns:   CLOCK_REALTIME captured at SSL_read return
-        //     (always sane; the fallback when kernel_ns is 0).
-        //
-        // These reflect the MOST RECENT recv. A single read_msg() may
-        // span several recvs (partial frames); the value after read_msg()
-        // returns is the stamp of the recv that completed the message.
-        // The tcp path leaves these untouched (the reference deployment is all-TLS; if a
-        // tcp consumer needs them, mirror with tcp::recv_stamped_into).
+        /// Kernel RX timestamp (SO_TIMESTAMPNS, wire-arrival) of the most
+        /// recent TLS recv; 0 when the platform/path delivered none.
         rx_kernel_ns: Int = 0;
+        /// User-space CLOCK_REALTIME captured at the most recent TLS recv.
         rx_user_ns: Int = 0;
 
-        // ---- diagnostic logger (injectable) ----
-        //
-        // Default emits one line per I/O event to stderr. Caller
-        // overrides with `logger: ws::NoopWsLogger { }` to silence,
-        // or any locus satisfying the WsLogger interface to route
-        // events elsewhere (bus topic, metrics, ring buffer, ...).
-        // Events fire at every meaningful phase: dial, tls,
-        // handshake, recv, send, frame, close, error. See
-        // pond/websocket/types.hl § WsLogEvent.
+        /// Diagnostic sink for trace events: default emits one line per I/O
+        /// event to stderr; override with NoopWsLogger to silence, or any
+        /// locus satisfying the WsLogger interface.
         logger: WsLogger = StderrWsLogger { };
     }
 
@@ -210,21 +157,9 @@ locus WsClient {
         self.reparse_url();
     }
 
-    // reparse_url — (re)derive scheme/host/port/path from the
-    // current `self.url`. Called from birth() AND from the top of
-    // connect_once() so a `url` set *after* construction (the
-    // documented config-on-boot pattern — `conn.url = cfg_url`
-    // before the first open()) actually takes effect. Without the
-    // connect-time re-parse, only birth()'s parse of the param
-    // *default* url was ever honored: a later `conn.url = ...`
-    // changed the field but left host/port/scheme pointing at the
-    // stale default, so the dial (SNI) and the HTTP `Host:` header
-    // both targeted the wrong server. Behind a CDN/anycast that
-    // shares one IP across hostnames (e.g. publicnode's Cloudflare
-    // front), the TCP/TLS connect + WS upgrade still *succeed*
-    // against the wrong backend, and a subscription is registered
-    // that silently matches nothing. Idempotent; safe to call per
-    // dial.
+    /// (Re)derive scheme/host/port/path from the current `url`; called from
+    /// birth() and connect_once() so a url set after construction takes effect
+    /// (idempotent).
     fn reparse_url() {
         let parts = parse_url(self.url);
         self.scheme = parts.scheme;
@@ -246,13 +181,10 @@ locus WsClient {
 
     // ===== driver surface =====
 
-    // open — explicit dial + TLS + WS handshake. Idempotent if
-    // already connected. If `auto_reconnect` is true, internally
-    // retries up to `max_retries` with `reconnect_initial` backoff
-    // between attempts.
-    //
-    // Returns true on success; false with `last_error` set on
-    // failure.
+    /// Explicit dial + TLS + WS handshake (idempotent if already connected).
+    /// If `auto_reconnect` is true, retries up to `max_retries` with
+    /// `reconnect_initial` backoff. True on success; false with `last_error`
+    /// set on failure.
     fn open() -> Bool {
         if self.connected { return true; }
         if self.scheme == "" {
@@ -295,27 +227,10 @@ locus WsClient {
         return result;
     }
 
-    // read_msg — block until one complete data message is received
-    // and parked in `self.last_message`, OR until a fatal error
-    // (returns false with `self.last_error` set).
-    //
-    // Handles transparently on the way:
-    //   - peer pings → reply with pong, keep looping
-    //   - peer pongs → ignore, keep looping
-    //   - peer close → if auto_reconnect, reconnect + keep looping;
-    //                  else return false with kind="close"
-    //   - transient I/O drop → if auto_reconnect, reconnect + keep
-    //                          looping; else return false with kind="io"
-    //
-    // The owner's run loop typically:
-    //
-    //   while !self.draining {
-    //       if conn.read_msg() {
-    //           self.handle(conn.last_message);   // zero-copy contract read
-    //       } else {
-    //           // last_error has details; decide quarantine/bubble/etc.
-    //       }
-    //   }
+    /// Block until one complete data message lands in `last_message`, or until
+    /// a fatal error (false with `last_error` set). Peer pings get pong replies
+    /// transparently; close / transient IO drops reconnect when
+    /// `auto_reconnect` is true, else return false.
     fn read_msg() -> Bool {
         let mut got_message = false;
         let mut bail = false;
@@ -408,15 +323,9 @@ locus WsClient {
         return got_message;
     }
 
-    // try_peel_one — attempt to peel a single frame from rx_buf and
-    // dispatch it. Returns a discriminator:
-    //
-    //   0 — need more bytes (no complete frame yet)
-    //   1 — control frame consumed (ping replied; pong ignored)
-    //   2 — data frame consumed; fragment reassembly continues
-    //   3 — data message complete (self.last_message populated)
-    //   4 — peer close frame received
-    //   5 — framing error (self.last_error.kind == "framing")
+    /// Attempt to peel one frame from rx_buf and dispatch it: 0 = need more
+    /// bytes, 1 = control frame consumed, 2 = fragment continues, 3 = message
+    /// complete (last_message populated), 4 = peer close, 5 = framing error.
     fn try_peel_one() -> Int {
         // Clear any stale "framing" error from a prior peel so we
         // can detect a fresh one. Other kinds (io/close/max_retries)
@@ -526,9 +435,7 @@ locus WsClient {
 
     // ===== outbound send surface =====
 
-    // send_text — emit a text frame. User-called member fn, so it
-    // carries `fallible(WsError)` (v0.8.1 two-channel rule). Callers
-    // address with `or raise` / `or fail ...` / `or <substitute>`.
+    /// Emit a text frame; fails WsError (kind "io") when not connected.
     fn send_text(s: String) -> () fallible(WsError) {
         if !self.connected {
             fail WsError {
@@ -540,6 +447,7 @@ locus WsClient {
         self.send_frame_internal(1, payload) or raise;
     }
 
+    /// Emit a binary frame; fails WsError (kind "io") when not connected.
     fn send_bytes(b: Bytes) -> () fallible(WsError) {
         if !self.connected {
             fail WsError {
@@ -550,11 +458,8 @@ locus WsClient {
         self.send_frame_internal(2, b) or raise;
     }
 
-    // close — send a graceful close frame and tear down the socket.
-    // After this, `connected` is false and read_msg / send_* fail
-    // unless open() is called again. User-called member fn →
-    // `fallible(WsError)`; the close-frame write is best-effort
-    // (`or discard`) since teardown proceeds regardless.
+    /// Send a graceful close frame (best-effort) and tear down the socket;
+    /// afterwards `connected` is false and read_msg / send_* fail until open().
     fn close() -> () fallible(WsError) {
         let empty = std::bytes::from_string("");
         if self.connected {
@@ -566,11 +471,8 @@ locus WsClient {
 
     // ===== internal helpers =====
 
-    // send_frame_internal — masks + writes one frame. User-callable
-    // surface (send_text / send_bytes / close) addresses it with
-    // `or raise`; the inbound ping-reply path in try_peel_one
-    // (control-channel, owner does not call it) addresses it with
-    // `or discard`.
+    /// Mask + write one frame on the wire; fails WsError (kind "io") on a
+    /// failed write.
     fn send_frame_internal(opcode: Int, payload: Bytes) -> () fallible(WsError) {
         let frame = emit_frame(true, opcode, payload, self.next_mask_seed());
         let n = self.write_all(frame);
@@ -585,12 +487,8 @@ locus WsClient {
             bytes: len(payload), op: opcode });
     }
 
-    // next_mask_seed — fresh 32-bit mask key per outbound frame.
-    // RFC 6455 § 5.3 wants per-frame unpredictable keys; mask keys
-    // ride the wire in cleartext, so an LCG chain is predictable
-    // from any observed frame. Draw 4 CSPRNG bytes per frame; on
-    // the (never-in-practice) getrandom failure path fall back to
-    // advancing the LCG so the send still proceeds.
+    /// Fresh 32-bit mask key per outbound frame from 4 CSPRNG bytes
+    /// (std::os::getrandom); falls back to the LCG seed on failure.
     fn next_mask_seed() -> Int {
         let raw = std::os::getrandom(4) or std::bytes::from_string("");
         if len(raw) == 4 {
@@ -604,26 +502,21 @@ locus WsClient {
         return self.mask_seed;
     }
 
-    // set_recv_deadline — arm SO_RCVTIMEO on the active transport.
-    // d = 0 disables. A setsockopt failure degrades to the old
-    // fully-blocking recv, so `WsTransport` drops it rather than
-    // bubbling it.
+    /// Arm SO_RCVTIMEO on the active transport (d = 0 disables); a setsockopt
+    /// failure degrades to the old fully-blocking recv.
     fn set_recv_deadline(d: Duration) {
         self.io.set_recv_deadline(d);
     }
 
+    /// Write all of `b` to the active transport; returns bytes written.
     fn write_all(b: Bytes) -> Int {
         return self.io.write_all(b);
     }
 
-    // recv_into_rx — pulls up to recv_chunk bytes from the active
-    // socket directly into rx_buf's tail (zero alloc in
-    // g_bus_payload_arena). Returns POSIX read(2) semantics plus
-    // the timeout sentinel: > 0 bytes appended, 0 peer closed,
-    // -2 recv deadline fired (retryable), other < 0 fatal.
-    //
-    // Any received bytes prove peer liveness: clear awaiting_pong
-    // and re-arm the steady-state ping_interval deadline.
+    /// Pull up to recv_chunk bytes from the active socket directly into
+    /// rx_buf's tail: > 0 bytes appended, 0 peer closed, -2 recv deadline
+    /// fired (retryable), other < 0 fatal. Received bytes prove liveness and
+    /// re-arm the ping_interval deadline.
     fn recv_into_rx() -> Int {
         // WsTransport captures the TLS fast-path RX stamps (hale
         // #146) inside the same breath as the recvmsg — the
@@ -652,6 +545,8 @@ locus WsClient {
         return got;
     }
 
+    /// One dial attempt: reparse url, connect TCP/TLS, send the upgrade request
+    /// and validate the response. True only when connected + handshake done.
     fn connect_once() -> Bool {
         // Honor a `url` mutated after birth (config-on-boot): derive
         // host/port/scheme/path from the live value before every dial.
@@ -780,6 +675,7 @@ locus WsClient {
         return false;
     }
 
+    /// Close the active transport (if any) and log the close event.
     fn close_sock() {
         let was_open = self.io.close();
         if was_open {
@@ -795,24 +691,29 @@ locus WsClient {
     // mutate last_error in place instead of replacing the
     // struct (the whole-value replace is the per-iteration
     // arena-growth shape the default-on alloc warning flags).
+    /// Error-check handler: set last_error kind "io" and return -1.
     fn io_substitute_int(_e: IoError) -> Int {
         self.last_error.kind = "io";
         self.last_error.detail = "io failure";
         return -1;
     }
 
+    /// Error-check handler: set last_error kind "io" and return empty bytes.
     fn io_substitute_bytes(_e: IoError) -> Bytes {
         self.last_error.kind = "io";
         self.last_error.detail = "io failure";
         return std::bytes::from_string("");
     }
 
+    /// Error-check handler: record a handshake failure on last_error, return -1.
     fn handshake_fail(e: WsError) -> Int {
         self.last_error.kind = "handshake";
         self.last_error.detail = e.detail;
         return -1;
     }
 
+    /// Error-check handler: record a framing error on last_error, return an
+    /// empty FrameHeader.
     fn framing_fail_hdr(e: WsError) -> FrameHeader {
         self.last_error.kind = "framing";
         self.last_error.detail = e.detail;
@@ -822,19 +723,20 @@ locus WsClient {
 
 // ===== free fns (pattern 6) =====
 
-// UrlParts — what `parse_url` returns. `error_kind` is non-empty
-// when the URL was malformed.
+/// What `parse_url` returns: scheme/host/port/path plus `error_kind` (non-empty
+/// when the URL was malformed).
 type UrlParts {
     scheme: String = "";
     host: String = "";
     port: Int = 0;
     path: String = "/";
+    /// Non-empty ("handshake") when the URL was malformed; "" on success.
     error_kind: String = "";
     error_detail: String = "";
 }
 
-// parse_url — split `url` into scheme/host/port/path. Recognized
-// schemes: "ws" (port 80 default), "wss" (port 443).
+/// Split `u` into scheme/host/port/path. Recognized schemes: "ws" (default
+/// port 80) and "wss" (default port 443); malformed URLs carry error_kind.
 fn parse_url(u: String) -> UrlParts {
     let total = len(u);
     if total < 6 {
@@ -892,9 +794,8 @@ fn parse_url(u: String) -> UrlParts {
     };
 }
 
-// bytes_as_text — render bytes as a String when the message kind
-// is text; return "" for binary so consumers don't pay the
-// from_bytes copy for non-text payloads.
+/// Render bytes as a String when the message kind is text; "" for binary so
+/// consumers don't pay the from_bytes copy for non-text payloads.
 fn bytes_as_text(kind: String, b: Bytes) -> String {
     if kind == "text" {
         return std::str::from_bytes(b);

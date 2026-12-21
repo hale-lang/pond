@@ -139,14 +139,16 @@ fn __router_seg_at(p: String, idx: Int) -> String {
 // Capacity overflow (a pattern with more than 8 `:name`
 // segments) is a programming error in the developer-authored
 // route table — `or raise` surfaces it loudly.
+/// Bind `path` against `pattern`, pushing `:name` captures into `p`;
+/// true on match (a failed match leaves `p` empty).
 fn match_pattern_into(pattern: String, path: String, p: RouteParams) -> Bool {
     let pn = __router_seg_count(pattern);
     let rn = __router_seg_count(path);
     if pn != rn {
         return false;
     }
-    clear(p.path_keys);
-    clear(p.path_vals);
+    p.path_keys.clear();
+    p.path_vals.clear();
     let mut i = 0;
     while i < pn {
         let ps = __router_seg_at(pattern, i);
@@ -154,12 +156,12 @@ fn match_pattern_into(pattern: String, path: String, p: RouteParams) -> Bool {
         let psl = len(ps);
         if psl > 0 && ps[0..1] == ":" {
             // Capture segment. Name is ps[1..] ; value is rs.
-            push(p.path_keys, ps[1..psl]) or raise;
-            push(p.path_vals, rs) or raise;
+            p.path_keys.push(ps[1..psl]) or raise;
+            p.path_vals.push(rs) or raise;
         } else {
             if ps != rs {
-                clear(p.path_keys);
-                clear(p.path_vals);
+                p.path_keys.clear();
+                p.path_vals.clear();
                 return false;
             }
         }

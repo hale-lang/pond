@@ -21,6 +21,9 @@
 //   ...
 //   jobs::Pool { queue: q, handler: EmailHandler { }, ... };
 
+/// A job handler: any locus whose `invoke` returns a JobResult
+/// structurally satisfies it.
 interface JobHandler {
+    /// Run the job and report ok / the failure detail.
     fn invoke(j: Job) -> JobResult;
 }

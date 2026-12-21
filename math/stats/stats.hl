@@ -13,11 +13,11 @@
 
 import "../matrix" as mat;
 
-// `mean(xs)` — arithmetic mean of every element in storage order.
-// Empty matrix returns 0.0 — the contract is infallible (matches
-// CONTRACTS.md). For a fallible variant, callers can guard with
-// `mat::Matrix.len()` themselves; the empty-as-zero sentinel keeps
-// the common path branch-free.
+/// `mean(xs)` — arithmetic mean of every element in storage order.
+/// Empty matrix returns 0.0 — the contract is infallible (matches
+/// CONTRACTS.md). For a fallible variant, callers can guard with
+/// `mat::Matrix.len()` themselves; the empty-as-zero sentinel keeps
+/// the common path branch-free.
 fn mean(xs: mat::Matrix) -> Float {
     let n = xs.len();
     if n == 0 {
@@ -33,10 +33,10 @@ fn mean(xs: mat::Matrix) -> Float {
     return acc / std::math::int_to_float(n);
 }
 
-// `variance(xs)` — population variance (divides by N, not N-1).
-// Two-pass: first compute the mean, then sum of squared deviations.
-// Single-pass numerical-stability variants live on OnlineMoments
-// via Welford. Empty matrix returns 0.0 (infallible per contract).
+/// `variance(xs)` — population variance (divides by N, not N-1).
+/// Two-pass: first compute the mean, then sum of squared deviations.
+/// Single-pass numerical-stability variants live on OnlineMoments
+/// via Welford. Empty matrix returns 0.0 (infallible per contract).
 fn variance(xs: mat::Matrix) -> Float {
     let n = xs.len();
     if n == 0 {
@@ -54,23 +54,23 @@ fn variance(xs: mat::Matrix) -> Float {
     return acc / std::math::int_to_float(n);
 }
 
-// `stddev(xs)` — population standard deviation. sqrt of variance.
-// Uses std::math::sqrt per AGENTS.md "use stdlib, don't reinvent."
+/// `stddev(xs)` — population standard deviation. sqrt of variance.
+/// Uses std::math::sqrt per AGENTS.md "use stdlib, don't reinvent."
 fn stddev(xs: mat::Matrix) -> Float {
     return std::math::sqrt(variance(xs));
 }
 
-// `quantile(xs, q)` — q-th quantile in [0,1]. Linear-interpolated
-// between order-statistics (the "type 7" / R-default convention).
-//
-// Fallible per CONTRACTS.md — fails with StatsError on empty input
-// or q outside [0, 1]. Quantile is the one stats free fn that has
-// a meaningful failure mode (the others have a sensible identity
-// at empty); fallible is the right channel here.
-//
-// v1 implementation copies the elements into a fresh Matrix via
-// mat::zeros + set_at, then `sort()`s the underlying @form(vec).
-// O(N log N) average; N copy upfront. Does NOT mutate the input.
+/// `quantile(xs, q)` — q-th quantile in [0,1]. Linear-interpolated
+/// between order-statistics (the "type 7" / R-default convention).
+///
+/// Fallible per CONTRACTS.md — fails with StatsError on empty input
+/// or q outside [0, 1]. Quantile is the one stats free fn that has
+/// a meaningful failure mode (the others have a sensible identity
+/// at empty); fallible is the right channel here.
+///
+/// v1 implementation copies the elements into a fresh Matrix via
+/// mat::zeros + set_at, then `sort()`s the underlying @form(vec).
+/// O(N log N) average; N copy upfront. Does NOT mutate the input.
 fn quantile(xs: mat::Matrix, q: Float) -> Float fallible(StatsError) {
     let n = xs.len();
     if n == 0 {
@@ -104,9 +104,9 @@ fn quantile(xs: mat::Matrix, q: Float) -> Float fallible(StatsError) {
     return lo_v + frac * (hi_v - lo_v);
 }
 
-// `min_max(xs)` — 1x2 Matrix [min, max]. Empty input collapses to
-// [0.0, 0.0] (infallible per contract; same empty-as-zero
-// convention as mean/variance/stddev).
+/// `min_max(xs)` — 1x2 Matrix [min, max]. Empty input collapses to
+/// [0.0, 0.0] (infallible per contract; same empty-as-zero
+/// convention as mean/variance/stddev).
 fn min_max(xs: mat::Matrix) -> mat::Matrix {
     let n = xs.len();
     let out = mat::zeros(1, 2);

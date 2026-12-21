@@ -13,19 +13,24 @@
 // failing — same empty-as-zero convention as the free fns in
 // stats.hl.
 
+/// OnlineMoments — running mean + population variance via Welford's
+/// single-pass algorithm.
 locus OnlineMoments {
     params {
-        n: Int = 0; // observation count
-        mean: Float = 0.0; // running mean
-        m2: Float = 0.0; // running sum of squared deviations
+        /// Observation count.
+        n: Int = 0;
+        /// Running mean.
+        mean: Float = 0.0;
+        /// Running sum of squared deviations.
+        m2: Float = 0.0;
     }
 
-    // `observe(x)` — fold one new sample into the running stats.
-    // Welford's update:
-    //     n     <- n + 1
-    //     delta <- x - mean
-    //     mean  <- mean + delta / n
-    //     m2    <- m2 + delta * (x - mean_new)
+    /// `observe(x)` — fold one new sample into the running stats.
+    /// Welford's update:
+    ///     n     <- n + 1
+    ///     delta <- x - mean
+    ///     mean  <- mean + delta / n
+    ///     m2    <- m2 + delta * (x - mean_new)
     fn observe(x: Float) {
         self.n = self.n + 1;
         let delta = x - self.mean;
@@ -34,15 +39,15 @@ locus OnlineMoments {
         self.m2 = self.m2 + delta * delta2;
     }
 
-    // `current_mean()` — current running mean. 0.0 on empty.
+    /// `current_mean()` — current running mean. 0.0 on empty.
     fn current_mean() -> Float {
         return self.mean;
     }
 
-    // `current_var()` — current population variance (m2 / n).
-    // 0.0 on empty. Sample variance (m2 / (n-1)) is one division
-    // away if a workload surfaces the need; not in CONTRACTS.md
-    // yet.
+    /// `current_var()` — current population variance (m2 / n).
+    /// 0.0 on empty. Sample variance (m2 / (n-1)) is one division
+    /// away if a workload surfaces the need; not in CONTRACTS.md
+    /// yet.
     fn current_var() -> Float {
         if self.n == 0 {
             return 0.0;

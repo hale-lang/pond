@@ -59,10 +59,15 @@
 // `or self.__handle_io(err)`, capturing value errors into a `last_*`
 // triple readable through accessors, matching pond/http/client::Client.
 
+/// Log sink that appends each "log.**" event to `path` and rotates by
+/// size; also wears the `std::text::Sink` shape (write/line/newline).
 locus FileSink {
     params {
+        /// File to append log lines to (created on first append).
         path: String = "";
+        /// Rotate once the file grows past this many bytes.
         max_size_bytes: Int = 10000000;
+        /// Number of rotated backups to keep (path.1 .. path.keep_files).
         keep_files: Int = 5;
 
         // Last-error scratch — surfaces the IoError that locus
@@ -88,20 +93,24 @@ locus FileSink {
     // fallible) so locus-method rules hold; failures land in
     // `last_kind` / `last_errno` / `last_path`.
 
+    /// Sink-shape raw text write: append `s` verbatim to `path`.
     fn write(s: String) {
         self.__append(s);
     }
 
+    /// Sink-shape line write: append `s` plus a newline to `path`.
     fn line(s: String) {
         self.__append(s + "\n");
     }
 
+    /// Sink-shape blank line: append a newline to `path`.
     fn newline() {
         self.__append("\n");
     }
 
     // ----- Log-event subscriber -----
 
+    /// Bus subscriber for "log.**": format "[LEVEL path] msg" and append.
     fn on_event(e: std::log::LogEvent) {
         let mut name = "?";
         if e.level == 1 { name = "INFO"; }
@@ -119,8 +128,11 @@ locus FileSink {
     // agents reaching for the error after a call have a uniform
     // shape across pond libs.
 
+    /// Kind of the last captured I/O error ("" when the last append worked).
     fn last_error_kind() -> String { return self.last_kind; }
+    /// Errno of the last captured I/O error (0 when none).
     fn last_error_errno() -> Int { return self.last_errno; }
+    /// Path named in the last captured I/O error ("" when none).
     fn last_error_path() -> String { return self.last_path; }
 
     // ----- Internal helpers -----

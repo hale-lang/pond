@@ -229,3 +229,12 @@ locus LoopServer {
         ServerDone <- Done { fd: self.fd };
     }
 }
+
+// A test that watches the loopback's connection events subscribes to
+// ServerSaw; one that only needs `accepted`/`refused`/`pubs` never does,
+// and that is not a mistake: it may go unsubscribed. The claim answers
+// the "published but has no subscriber" rule (as types.hl does for
+// NatsInbound).
+claims {
+    server_saw_optional: count subscribers(topic ServerSaw) >= 0;
+}

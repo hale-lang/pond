@@ -25,17 +25,21 @@
 // `pattern` as-written; `handler` is the F.20 fat-pointer
 // interface value coerced from the concrete handler locus at
 // the literal-init site.
+/// One registered route: uppercased `method`, `pattern` as written, and
+/// the coerced Handler value.
 type RouteEntry {
     method: String;
     pattern: String;
     handler: Handler;
 }
 
+/// Vec of registered RouteEntry rows, owned by Router.entries.
 @form(vec)
 locus EntryList {
     capacity { heap items of RouteEntry; }
 }
 
+/// Vec of registered Middleware rows, owned by Router.mws.
 @form(vec)
 locus MwList {
     capacity { heap items of Middleware; }

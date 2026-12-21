@@ -233,7 +233,7 @@ locus NatsConn {
         recreate_consumer: Bool = false;
         create_sid: Int = 0;
         pull_left: Int = 0;
-        pull_deadline_ns: Int = 0;
+        pull_deadline: Duration = 0ns;
         // core mode: pending entries below this are covered by the PING
         // in flight (-1: none in flight), which is PING number
         // `barrier_ping` on this connection
@@ -254,15 +254,15 @@ locus NatsConn {
         latest_dropped: Int = 0;
         // latest-value writes to the socket (again after a reconnect)
         latest_sent: Int = 0;
-        // monotonic ns since which a latest-value write has waited for a
-        // PONG (0: none waits), the wait before the next dial after a
-        // liveness drop (0: none dropped since the last confirmation), and
+        // monotonic reading since which a latest-value write has waited for
+        // a PONG (0ns: none waits), the wait before the next dial after a
+        // liveness drop (0ns: none dropped since the last confirmation), and
         // how many connections were closed for want of a confirmation
-        latest_wait_ns: Int = 0;
-        latest_backoff_ms: Int = 0;
+        latest_wait: Duration = 0ns;
+        latest_backoff: Duration = 0ns;
         latest_drops: Int = 0;
-        backoff_ms: Int = 0;
-        retry_at_ns: Int = 0;
+        backoff: Duration = 0ns;
+        retry_at: Duration = 0ns;
     }
 
     // `NatsInbound`: what arrives under `untyped`. A pulled message that
@@ -418,7 +418,7 @@ locus NatsConn {
         }
         if wrote {
             let p = self.ping();
-            if self.latest_wait_ns == 0 { self.latest_wait_ns = std::time::monotonic_ns(); }
+            if self.latest_wait == 0ns { self.latest_wait = std::time::monotonic(); }
         }
     }
 
@@ -433,38 +433,38 @@ locus NatsConn {
             let w = self.newest_wait.get(i) or 0;
             if w > 0 && w <= self.pongs {
                 self.newest_wait.set(i, 0) or discard;
-                self.latest_backoff_ms = 0;
+                self.latest_backoff = 0ns;
             } else if w > 0 {
                 waiting = true;
             }
             i = i + 1;
         }
-        self.latest_wait_ns = if waiting { std::time::monotonic_ns() } else { 0 };
+        self.latest_wait = if waiting { std::time::monotonic() } else { 0ns };
     }
 
     // A latest-value write unconfirmed for `latest_confirm_ms`: close the
     // connection, and dial again after the liveness backoff. True when it
     // was closed. What it held is written again after the redial, as after
     // any reconnect.
-    fn latest_unconfirmed(now: Int) -> Bool {
-        if self.latest_wait_ns == 0 { return false; }
-        if now - self.latest_wait_ns < self.latest_confirm_ms * 1000000 { return false; }
+    fn latest_unconfirmed(now: Duration) -> Bool {
+        if self.latest_wait == 0ns { return false; }
+        if now - self.latest_wait < self.latest_confirm_ms * 1ms { return false; }
         self.client.close();
-        self.latest_wait_ns = 0;
+        self.latest_wait = 0ns;
         self.latest_drops = self.latest_drops + 1;
-        self.latest_backoff_ms = if self.latest_backoff_ms == 0 {
-            1000
+        self.latest_backoff = if self.latest_backoff == 0ns {
+            1s
         } else {
-            self.latest_backoff_ms * 2
+            2 * self.latest_backoff
         };
-        if self.latest_backoff_ms > self.latest_backoff_max_ms {
-            self.latest_backoff_ms = self.latest_backoff_max_ms;
+        if self.latest_backoff > self.latest_backoff_max_ms * 1ms {
+            self.latest_backoff = self.latest_backoff_max_ms * 1ms;
         }
-        self.retry_at_ns = now + self.latest_backoff_ms * 1000000;
+        self.retry_at = now + self.latest_backoff;
         self.note(
             "latest-value write unconfirmed after " + to_string(self.latest_confirm_ms)
                 + " ms: connection closed, dialling again in ",
-            to_string(self.latest_backoff_ms) + " ms",
+            to_string(self.latest_backoff / 1ms) + " ms",
         );
         return true;
     }
@@ -552,7 +552,7 @@ locus NatsConn {
         ) or discard;
         self.pull_open = true;
         self.pull_left = self.pull_batch;
-        self.pull_deadline_ns = std::time::monotonic_ns() + 1500000000;
+        self.pull_deadline = std::time::monotonic() + 1500ms;
     }
 
     fn on_pulled(f: NatsFrame) {
@@ -649,7 +649,7 @@ locus NatsConn {
         self.pings = 0;
         self.pongs = 0;
         self.barrier = -1;
-        self.latest_wait_ns = 0;
+        self.latest_wait = 0ns;
         if !self.client.open_as(self.credential) { self.client_trouble(); return false; }
         if self.jetstream {
             self.ack_sid = self.client.sub_to(self.inbox + ".ack.*", "") or 0;
@@ -702,18 +702,18 @@ locus NatsConn {
         violate delivery;
     }
 
-    fn step(now: Int) {
+    fn step(now: Duration) {
         if !self.client.connected {
-            if now < self.retry_at_ns { return; }
+            if now < self.retry_at { return; }
             if self.connect() {
-                if self.backoff_ms > 0 { self.reconnects = self.reconnects + 1; }
-                self.backoff_ms = 0;
+                if self.backoff > 0ns { self.reconnects = self.reconnects + 1; }
+                self.backoff = 0ns;
             } else {
-                self.backoff_ms = if self.backoff_ms == 0 { 50 } else { self.backoff_ms * 2 };
-                if self.backoff_ms > self.reconnect_max_ms {
-                    self.backoff_ms = self.reconnect_max_ms;
+                self.backoff = if self.backoff == 0ns { 50ms } else { 2 * self.backoff };
+                if self.backoff > self.reconnect_max_ms * 1ms {
+                    self.backoff = self.reconnect_max_ms * 1ms;
                 }
-                self.retry_at_ns = now + self.backoff_ms * 1000000;
+                self.retry_at = now + self.backoff;
                 return;
             }
         }
@@ -727,7 +727,7 @@ locus NatsConn {
                 std::bytes::from_string(consumer_create_body(self.stream, self.consumer)),
             ) or discard;
         }
-        if self.pull_sid > 0 && (!self.pull_open || now > self.pull_deadline_ns) { self.pull(); }
+        if self.pull_sid > 0 && (!self.pull_open || now > self.pull_deadline) { self.pull(); }
         let mut n = 0;
         while n < 256 && self.client.next_frame() {
             self.on_frame();
@@ -750,13 +750,13 @@ locus NatsConn {
     // each pass reads at most 256 frames or waits 10 ms.
     @unbounded
     run() {
-        let started = std::time::monotonic_ns();
+        let started = std::time::monotonic();
         while !self.draining {
-            let now = std::time::monotonic_ns();
-            if self.run_for_ms > 0 && now - started >= self.run_for_ms * 1000000 { break; }
+            let now = std::time::monotonic();
+            if self.run_for_ms > 0 && now - started >= self.run_for_ms * 1ms { break; }
             self.step(now);
             // a violation has begun the drain; the loop reads `draining` next
-            self.audit(now) or discard;
+            self.audit(std::time::monotonic_ns()) or discard;
             // yield: NatsOutbound handlers run here, on this thread
             if self.client.connected { std::time::sleep(0ms); } else { std::time::sleep(10ms); }
         }

@@ -8,6 +8,9 @@
 // unrecognized one canonicalizes to "linear" at the `add_dense`
 // boundary rather than raising).
 
+/// Parse layer `i` out of the `in,out,act;in,out,act;...` meta_csv and
+/// return its Layer record with the weight/bias windows computed from
+/// preceding layers' slot counts (default Layer when `i` is out of range).
 fn parse_layer_at(meta: String, i: Int, params_len: Int, layer_count: Int)
     -> Layer
 {
@@ -67,13 +70,14 @@ fn parse_layer_at(meta: String, i: Int, params_len: Int, layer_count: Int)
     return Layer { };
 }
 
-// Helper return type for splitting "a,b,c" into three Strings.
+/// Helper return type for splitting "a,b,c" into three Strings.
 type TripleCsv {
     first: String = "";
     second: String = "";
     third: String = "";
 }
 
+/// Split a comma-separated row "a,b,c" into its three trimmed fields.
 fn parse_three_csv(row: String) -> TripleCsv {
     let total = len(row);
     let mut a_end = total;
@@ -108,7 +112,7 @@ fn parse_three_csv(row: String) -> TripleCsv {
     };
 }
 
-// Count semicolons + 1; tolerates empty / single-layer meta.
+/// Count semicolons + 1; tolerates empty / single-layer meta.
 fn count_layers_in_meta(meta: String) -> Int {
     let total = len(meta);
     if total == 0 {
@@ -126,7 +130,8 @@ fn count_layers_in_meta(meta: String) -> Int {
     return count;
 }
 
-// Canonicalize activation names; unknown returns "unknown".
+/// Canonicalize activation names (sigmoid/relu/tanh/linear; empty ->
+/// "linear"); unknown returns "unknown".
 fn canonical_activation(s: String) -> String {
     if s == "sigmoid" {
         return "sigmoid";

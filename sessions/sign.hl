@@ -24,6 +24,8 @@ import "../crypto" as crypto;
 // with the desired path / max-age / flags. `now_seconds` is
 // passed in (rather than read inside) so tests can drive a
 // deterministic clock and so signing is a pure transformation.
+/// Sign a Session with a raw HMAC secret and return the cookie value
+/// (the part after `Name=`), stamped with `now_seconds + ttl_seconds`.
 fn sign_payload(
     secret: Bytes,
     s: Session,
@@ -33,6 +35,24 @@ fn sign_payload(
     let expires_at = now_seconds + ttl_seconds;
     let payload = __build_payload(s, expires_at);
     let mac = crypto::hmac_sha256(secret, payload);
+    return encode_cookie_value(payload, mac);
+}
+
+// Sign a Session with a sealed `std::secret::Signer` (zero-reveal
+// HMAC-SHA256): the key never reaches this lib's code. Wire format is
+// identical to `sign_payload`, so the cookie verifies under `secret: k`
+// when the signer names the same key.
+/// Sign a Session with a sealed `std::secret::Signer` (zero-reveal
+/// HMAC); same wire format as `sign_payload`.
+fn sign_payload_signed(
+    signer: std::secret::Signer,
+    s: Session,
+    now_seconds: Int,
+    ttl_seconds: Int
+) -> String {
+    let expires_at = now_seconds + ttl_seconds;
+    let payload = __build_payload(s, expires_at);
+    let mac = signer.sign(payload);
     return encode_cookie_value(payload, mac);
 }
 
@@ -48,11 +68,41 @@ fn sign_payload(
 // The verify path is constant-time on the HMAC compare via
 // `crypto::constant_time_eq` — a successful forgery attempt
 // can't be distinguished from an unsuccessful one by timing.
+/// Verify a Cookie header value and return the Session it signed;
+/// fails missing / malformed / tampered / expired.
 fn verify_cookie(
     secret: Bytes,
     cookie_header: String,
     now_seconds: Int
 ) -> Session fallible(SessionError) {
+    let parts = __cookie_parts(cookie_header) or raise;
+    // Recompute HMAC over the received payload and compare in
+    // constant time against the received mac.
+    let expected = crypto::hmac_sha256(secret, parts.payload);
+    let equal = crypto::constant_time_eq(expected, parts.mac);
+    return __finish_verify(parts.payload, equal, now_seconds) or raise;
+}
+
+// Same as `verify_cookie`, verified by a sealed `std::secret::Signer`:
+// the key is never revealed, and the cookie shape is identical to the
+// raw-secret path (a cookie signed under either verifies under the
+// other when they name the same key).
+/// Verify a Cookie header value against a sealed `std::secret::Signer`;
+/// same failure kinds as `verify_cookie`.
+fn verify_cookie_with(
+    signer: std::secret::Signer,
+    cookie_header: String,
+    now_seconds: Int
+) -> Session fallible(SessionError) {
+    let parts = __cookie_parts(cookie_header) or raise;
+    let equal = signer.verify(parts.payload, parts.mac);
+    return __finish_verify(parts.payload, equal, now_seconds) or raise;
+}
+
+// Split a `Cookie:` header into the payload + mac halves. Fails
+// "missing" when no session pair is present and "malformed" when the
+// value is not `<b64>.<b64>`.
+fn __cookie_parts(cookie_header: String) -> CookieParts fallible(SessionError) {
     let value = extract_session_cookie(cookie_header);
     if len(value) <= 0 {
         fail SessionError { kind: "missing" };
@@ -61,15 +111,22 @@ fn verify_cookie(
     if !parts.ok {
         fail SessionError { kind: "malformed" };
     }
-    // Recompute HMAC over the received payload and compare in
-    // constant time against the received mac.
-    let expected = crypto::hmac_sha256(secret, parts.payload);
-    let equal = crypto::constant_time_eq(expected, parts.mac);
-    if !equal {
+    return parts;
+}
+
+// The post-authentication half of verify, shared by the raw-secret and
+// the sealed-signer paths: `mac_ok` is the caller's verdict on whether
+// the mac authenticates the payload bytes.
+fn __finish_verify(
+    payload: Bytes,
+    mac_ok: Bool,
+    now_seconds: Int
+) -> Session fallible(SessionError) {
+    if !mac_ok {
         fail SessionError { kind: "tampered" };
     }
     // Authentic. Now check expiry.
-    let exp = __payload_expires_at(parts.payload);
+    let exp = __payload_expires_at(payload);
     if exp < 0 {
         // Authentic payload that we can't parse the expiry of —
         // tag it as malformed (the HMAC verified the bytes
@@ -79,7 +136,7 @@ fn verify_cookie(
     if now_seconds > exp {
         fail SessionError { kind: "expired" };
     }
-    let session = __parse_payload(parts.payload);
+    let session = __parse_payload(payload);
     if len(session.id) <= 0 {
         fail SessionError { kind: "malformed" };
     }

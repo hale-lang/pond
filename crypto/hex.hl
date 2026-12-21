@@ -5,10 +5,13 @@
 // view is faithful). `hex_decode` walks a String and rebuilds a
 // Bytes via from_int + concat.
 
+/// Hex decode failure: `kind` is "odd_length" or "invalid_char".
 type HexError {
     kind: String; // "odd_length" | "invalid_char"
 }
 
+/// Lowercase hex encoding of `b`, two chars per byte (safe as a String:
+/// no NUL bytes).
 @deterministic @no_syscall
 fn hex_encode(b: Bytes) -> String {
     let n = len(b);
@@ -29,6 +32,8 @@ fn hex_encode(b: Bytes) -> String {
 // (codegen handles `alias::fn(...) or ...` correctly). Consumers
 // who want typed err handling should call this directly:
 //     let bs = crypto::hex_decode(s) or self.report(err);
+/// Decode a hex String (case-insensitive) back to Bytes; fails with
+/// HexError on odd length or a non-hex character.
 @deterministic @no_syscall
 fn hex_decode(s: String) -> Bytes fallible(HexError) {
     let n = len(s);
@@ -58,6 +63,7 @@ fn hex_decode(s: String) -> Bytes fallible(HexError) {
 
 // Helpers — internal to hex.hl.
 
+/// Lowercase hex character for nibble `n` (0..15).
 @deterministic @no_syscall
 fn nibble_char(n: Int) -> String {
     if n == 0 { return "0"; }
@@ -78,7 +84,7 @@ fn nibble_char(n: Int) -> String {
     return "f";
 }
 
-// Returns 0..15 for valid hex chars (case-insensitive); -1 otherwise.
+/// 0..15 for valid hex chars (case-insensitive); -1 otherwise.
 @deterministic @no_syscall
 fn nibble_value(c: Int) -> Int {
     if c >= 48 && c <= 57 { return c - 48; } // '0'..'9'

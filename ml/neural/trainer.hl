@@ -42,11 +42,19 @@ import "../../math/matrix" as mat;
 // `downstream-consumer/topics.hl` convention. The explicit
 // `subject` gives cross-seed subscribers a stable wire name to
 // bind to.
+/// Bus topic publishing one TrainStep per training epoch (subject
+/// "nn.TrainStep"); payload type TrainStep lives in metrics.hl.
 topic TrainStepEvent { payload: TrainStep; subject: "nn.TrainStep"; }
 
+/// Service locus driving training epochs over a (xs, ys) dataset by
+/// calling Model.train_step per sample and publishing a TrainStep on the
+/// bus once per epoch. `batch_size` is recorded but per-sample SGD is
+/// used at v1.
 locus Trainer {
     params {
+        /// Learning rate passed to each `Model.train_step` call.
         lr: Float = 0.01;
+        /// Mini-batch size (recorded; v1 uses per-sample SGD).
         batch_size: Int = 32;
     }
     bus {
@@ -57,15 +65,10 @@ locus Trainer {
         publish TrainStepEvent;
     }
 
-    // Train `model` on the (xs, ys) sample pair for `epochs`
-    // epochs. `xs` and `ys` are rectangular: each row is one
-    // sample. The model's first-layer input_dim must match
-    // xs.cols and the last-layer output_dim must match ys.cols.
-    //
-    // Publishes one TrainStep per epoch with the epoch's mean
-    // loss. Returns Unit; a shape mismatch (here or surfaced from
-    // `model.train_step`) routes through `fail`/`or raise` on the
-    // value channel.
+    /// Train `model` on the (xs, ys) sample pair for `epochs` epochs
+    /// (each row one sample; dims must match the first/last layer) and
+    /// publish one TrainStep per epoch with the epoch's mean loss.
+    /// Fails with NnError { kind: "shape_mismatch" } on bad shapes.
     fn fit(model: Model, xs: mat::Matrix, ys: mat::Matrix, epochs: Int)
         -> () fallible(NnError)
     {

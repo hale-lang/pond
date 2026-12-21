@@ -37,6 +37,8 @@
 // mangled ToolList type when ToolList lived in storage.hl).
 // FRICTION.log "@form-vec-cross-file-resolution" tracks the gap.
 // Internal storage; consumers never name it.
+/// Internal @form(vec) storage of registered Tool values (one cell per
+/// registered tool); Registry's `register` is the only mutator.
 @form(vec)
 locus ToolList {
     capacity { heap items of Tool; }
@@ -146,44 +148,34 @@ fn __build_spec_array(entries: ToolList) -> String {
     return b.result();
 }
 
-// register — public free-fn entry. Cross-seed consumers call
-// `tools::register(reg, calc)` where `calc` is any Tool-shaped
-// locus; the locus → Tool coercion fires at this free-fn arg
-// site, and the synthesized `@form(vec).push` accepts the
-// already-coerced interface value.
+/// Public free-fn register: push a Tool-shaped locus `t` into
+/// `reg`'s dispatch table (locus -> Tool coercion fires at this arg;
+/// equivalent to `reg.register(t)`).
 fn register(reg: Registry, t: Tool) {
     reg.entries.push(t);
 }
 
+/// Service locus holding a registered set of tools: `register` adds a
+/// Tool, `dispatch` invokes one by name, `list` emits the JSON spec
+/// array for a vendor tools param, `count` reports the total.
 locus Registry {
     params {
-        // ToolList child locus; default-initialized at Registry
-        // birth so it dissolves with the Registry's enclosing
-        // scope. Stored as a param-with-default rather than
-        // birthed in `birth()` because there's no per-instance
-        // configuration the storage needs from the Registry.
+        /// ToolList child locus; default-initialized at Registry birth
+        /// so it dissolves with the Registry's enclosing scope.
         entries: ToolList = ToolList { };
     }
 
-    // register — locus-method form matching the contract surface
-    // exactly: `fn register(t: Tool)`. Pushes the Tool into the
-    // dispatch table. The `LocusRef → Interface` coercion fires
-    // at this arg site, so callers pass a Tool-shaped locus
-    // directly (`reg.register(calc)`). The free fn
-    // `tools::register(reg, t)` is an equivalent alternative.
+    /// Push the Tool into the dispatch table (callers pass a
+    /// Tool-shaped locus directly). The free fn `tools::register(reg, t)`
+    /// is an equivalent alternative.
     fn register(t: Tool) {
         self.entries.push(t);
     }
 
-    // dispatch — fallible dispatch method. Per the two-channel
-    // rule as narrowed in v0.8.1 (open-question #24), a
-    // user-declared `fn` member method CAN declare
-    // `fallible(E)`, so "tool not found" / empty name surface
-    // through the value channel as `fail ToolError { ... }`.
-    // Tool-internal failures (bad args, tool-side exception)
-    // still ride back in the returned ToolResult with
-    // `is_error: true` — `unknown_tool` / `empty_name` are the
-    // only ToolError kinds dispatch raises.
+    /// Dispatch a ToolCall to the registered tool whose spec name
+    /// matches `call.name`. Fails with ToolError ("empty_name" or
+    /// "unknown_tool"); tool-internal failures ride back in the
+    /// ToolResult with `is_error: true`.
     fn dispatch(call: ToolCall) -> ToolResult fallible(ToolError) {
         if len(call.name) == 0 {
             fail ToolError {
@@ -201,20 +193,14 @@ locus Registry {
         return r;
     }
 
-    // list — JSON array of every registered ToolSpec. Mirrors
-    // the wire-shape consumers feed to Anthropic's `tools` API
-    // param or OpenAI's `functions` param. The schema for each
-    // tool is the consumer's own JSON-schema string (stored on
-    // ToolSpec.input_schema verbatim), so this output is ready-
-    // to-paste into a wire request.
+    /// JSON array of every registered ToolSpec (name, description,
+    /// input_schema verbatim) — ready to paste into a vendor `tools` /
+    /// `functions` wire param.
     fn list() -> String {
         return __build_spec_array(self.entries);
     }
 
-    // count — convenience: how many tools are registered.
-    // Not in CONTRACTS.md but cheap to expose and useful for
-    // diagnostics ("Registry has 3 tools available"). Mirrors
-    // pond/jobs::Queue's similar diagnostic helpers.
+    /// Convenience: how many tools are registered (diagnostics).
     fn count() -> Int {
         return self.entries.len();
     }

@@ -24,11 +24,18 @@
 // small handler / middleware locus per route (Pattern 3-ish)
 // and pass the locus value at register time.
 
+/// A route handler: any locus with `fn handle(ctx) -> Response`
+/// structurally satisfies it.
 interface Handler {
+    /// Produce the response for a matched request.
     fn handle(ctx: Context) -> Response;
 }
 
+/// A middleware: `before` transforms the Context on the way in and
+/// `after` the Response on the way out (onion order).
 interface Middleware {
+    /// Transform the request context before route dispatch.
     fn before(ctx: Context) -> Context;
+    /// Transform the response after the handler ran.
     fn after(ctx: Context, resp: Response) -> Response;
 }

@@ -21,7 +21,14 @@ type Session       { id, data }                   // pure data
 type SessionError  { kind }                       // fallible payload
 
 locus SessionStore {
-    params { secret: Bytes; ttl_seconds: Int = 86400; }
+    params {
+        secret: Bytes;
+        ttl_seconds: Int = 86400;
+        // additive (2026-12-21): sealed std::secret::Signer; when
+        // ready() it signs/verifies in place of `secret`, never
+        // revealing the key. Same wire format.
+        signer: std::secret::Signer = std::secret::Signer { };
+    }
     fn read(cookie_header) -> Session fallible(SessionError)
     fn write(s)            -> String      // Set-Cookie value
     fn invalidate(id)      -> String      // clearing Set-Cookie value
@@ -31,17 +38,42 @@ locus SessionStore {
 // directly post-A3 (hale f9068fa) — no namespace-lotus
 // indirection required.
 fn sign_payload(secret, session, now_seconds, ttl_seconds) -> String;
+fn sign_payload_signed(signer, session, now_seconds, ttl_seconds) -> String;
 fn get_value(s, key)         -> String;                // "" if absent
 fn set_value(s, key, val)    -> Session;               // pure
 fn now_seconds()             -> Int;                   // monotonic clock
 fn encode_cookie_value(payload, mac)   -> String;
 fn extract_session_cookie(cookie_header) -> String;
 
-// Fallible free fn — canonical verify surface; consumers
+// Fallible free fns — canonical verify surface; consumers
 // address the failure with `or` directly.
 fn verify_cookie(secret, cookie_header, now_seconds)
     -> Session fallible(SessionError);
+fn verify_cookie_with(signer, cookie_header, now_seconds)
+    -> Session fallible(SessionError);
 ```
+
+## Sealed signer (zero-reveal HMAC)
+
+`SessionStore.signer` takes a `std::secret::Signer` — the name of a
+source (`key_file:`, `env_var:`), never the key bytes. When it is
+`ready()`, `write` signs with `signer.sign(payload)` and `read`
+verifies with `signer.verify(payload, mac)`: the HMAC key never
+leaves the sealed signer, and the wire format is byte-identical to
+the raw-`secret` path, so a cookie signed under a signer verifies
+under `secret: k` (and the reverse) when both name the same key.
+
+```hale
+let store = sess::SessionStore {
+    signer: std::secret::Signer { key_file: "/etc/app/session.key" },
+    ttl_seconds: 3600,
+};
+```
+
+With `signer` unset (the default `Signer { }`, `ready() == false`)
+the store uses `secret: Bytes` exactly as before. An unavailable
+source is fail-closed: `ready()` is false, so the store falls back
+to `secret` rather than signing under an empty key.
 
 `Session.data` is a tab-separated `k1=v1\tk2=v2\t...` packed
 block. Use `get_value` / `set_value` rather than touching the

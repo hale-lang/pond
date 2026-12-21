@@ -44,27 +44,33 @@
 // is fully functional; the StdoutLine/StderrLine streaming side is
 // documented as a gap in FRICTION.log and remains future work.
 
+/// StdoutLine — one stdout line published by `Process` (subject "subprocess.stdout").
 topic StdoutLine { payload: String; subject: "subprocess.stdout"; }
+/// StderrLine — one stderr line published by `Process` (subject "subprocess.stderr").
 topic StderrLine { payload: String; subject: "subprocess.stderr"; }
+/// ProcessExit — the child's ExitStatus, published when `wait()` reaps it.
 topic ProcessExit { payload: ExitStatus; subject: "subprocess.exit"; }
 
+/// Process — long-lived streaming child driven through std::process;
+/// spawns in birth(), exposes send_stdin / signal / wait, and reaps
+/// in dissolve().
 locus Process {
     params {
         cmd: String;
         args: String = "";
         cwd: String = "";
         pid: Int = -1;
-        // Held Child handle from std::process::spawn. Its own
-        // dissolve() reaps the child (TERM → 100ms → KILL); we
-        // declare it as a param so the m82 deferred-dissolve frame
-        // chains its cleanup after Process's dissolve. The default
-        // is the pid=-1 "never spawned" sentinel literal — without
-        // a default, consumers can't instantiate Process at all
-        // (codegen: "param `child` is required"); birth() replaces
-        // it with the real handle.
+        /// Held Child handle from std::process::spawn. Its own
+        /// dissolve() reaps the child (TERM → 100ms → KILL); we
+        /// declare it as a param so the m82 deferred-dissolve frame
+        /// chains its cleanup after Process's dissolve. The default
+        /// is the pid=-1 "never spawned" sentinel literal — without
+        /// a default, consumers can't instantiate Process at all
+        /// (codegen: "param `child` is required"); birth() replaces
+        /// it with the real handle.
         child: std::process::Child = std::process::Child { };
-        // Captured by `fatal_spawn` so the parent's on_failure can
-        // read the spawn-failure detail off the frozen child.
+        /// Captured by `fatal_spawn` so the parent's on_failure can
+        /// read the spawn-failure detail off the frozen child.
         spawn_error: String = "";
     }
     bus {
@@ -110,7 +116,7 @@ locus Process {
         let _ = self.pid;
     }
 
-    // send_stdin — write bytes to the child's stdin pipe.
+    /// send_stdin — write bytes to the child's stdin pipe.
     fn send_stdin(b: Bytes) -> () fallible(SpawnError) {
         if self.pid <= 0 {
             fail SpawnError {
@@ -128,10 +134,10 @@ locus Process {
         or wrap_pipe_int(err);
     }
 
-    // signal — request the child terminate. The upstream
-    // `std::process::kill` runs a fixed SIGTERM → 100ms grace →
-    // SIGKILL escalation; the `sig` argument is therefore currently
-    // ignored (documented no-op — see FRICTION.log).
+    /// signal — request the child terminate. The upstream
+    /// `std::process::kill` runs a fixed SIGTERM → 100ms grace →
+    /// SIGKILL escalation; the `sig` argument is therefore currently
+    /// ignored (documented no-op — see FRICTION.log).
     fn signal(sig: Int) -> () fallible(SpawnError) {
         let _ = sig;
         if self.pid <= 0 {
@@ -144,8 +150,8 @@ locus Process {
         std::process::kill(self.child) or wrap_kill(err);
     }
 
-    // wait — block until the child exits, publish ProcessExit, and
-    // return the ExitStatus.
+    /// wait — block until the child exits, publish ProcessExit, and
+    /// return the ExitStatus.
     fn wait() -> ExitStatus fallible(SpawnError) {
         if self.pid <= 0 {
             fail SpawnError {
@@ -167,12 +173,12 @@ locus Process {
         return st;
     }
 
-    // on_spawn_fail — error-check fn (spec/styleguide.md § 7) for
-    // the birth() spawn call. Records the IoError-derived detail and
-    // violates `fatal_spawn` so the failure escalates to the
-    // parent's on_failure via the structural channel. A method that
-    // may violate is `fallible(ClosureViolation)`, so the call site
-    // says what happens next (birth ends).
+    /// on_spawn_fail — error-check fn (spec/styleguide.md § 7) for
+    /// the birth() spawn call. Records the IoError-derived detail and
+    /// violates `fatal_spawn` so the failure escalates to the
+    /// parent's on_failure via the structural channel. A method that
+    /// may violate is `fallible(ClosureViolation)`, so the call site
+    /// says what happens next (birth ends).
     fn on_spawn_fail(e: IoError) fallible(ClosureViolation) {
         self.spawn_error = e.kind + ": " + e.path;
         violate fatal_spawn;

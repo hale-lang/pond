@@ -34,10 +34,24 @@
 // is retired. `verify_cookie` stays a standalone free fn in
 // sign.hl for callers that prefer not to instantiate the locus.
 
+/// Holds the HMAC secret + TTL and brokers session cookie read/write:
+/// `read` verifies a Cookie header, `write` returns a Set-Cookie value.
 locus SessionStore {
     params {
+        /// Raw HMAC-SHA256 key (used when `signer` is not ready).
         secret: Bytes;
+        /// Session lifetime in seconds, stamped into the expiry.
         ttl_seconds: Int = 86400;
+        // Sealed (std::secret): an HMAC signer whose key never reaches
+        // this locus's code. When `ready()`, it replaces `secret` for
+        // both `write` (HMAC-SHA256 over the payload bytes) and `read`
+        // (verify without revealing the key) — the wire format is
+        // identical, so a cookie signed here verifies with `secret: k`
+        // and vice versa. Unset (`Signer { }`), `secret` is used as
+        // before.
+        /// Sealed HMAC signer; when ready() it replaces `secret` for
+        /// read and write without revealing the key.
+        signer: std::secret::Signer = std::secret::Signer { };
     }
 
     // Read + verify a cookie. Returns the recovered Session, or
@@ -48,10 +62,14 @@ locus SessionStore {
     // to compute "now" — pass-through tests can compare two
     // consecutive reads and observe the monotone-non-decreasing
     // property.
+    /// Read + verify a Cookie header and return the recovered Session;
+    /// fails missing / malformed / tampered / expired.
     fn read(cookie_header: String) -> Session fallible(SessionError) {
         let now = now_seconds();
-        let s = verify_cookie(self.secret, cookie_header, now) or raise;
-        return s;
+        if self.signer.ready() {
+            return verify_cookie_with(self.signer, cookie_header, now) or raise;
+        }
+        return verify_cookie(self.secret, cookie_header, now) or raise;
     }
 
     // Sign the session and return a `Set-Cookie:` *value* (the
@@ -68,9 +86,15 @@ locus SessionStore {
     // The Path is `/` so the cookie travels with every request
     // under the origin; consumers that need a tighter scope can
     // call `sign_payload` directly and assemble their own header.
+    /// Sign the session and return the `Set-Cookie:` value
+    /// (`session=<b64>.<b64>; Path=/; HttpOnly; Max-Age=<ttl>`).
     fn write(s: Session) -> String {
         let now = now_seconds();
-        let value = sign_payload(self.secret, s, now, self.ttl_seconds);
+        let value = if self.signer.ready() {
+            sign_payload_signed(self.signer, s, now, self.ttl_seconds)
+        } else {
+            sign_payload(self.secret, s, now, self.ttl_seconds)
+        };
         let max_age = to_string(self.ttl_seconds);
         return "session=" + value + "; Path=/; HttpOnly; Max-Age=" + max_age;
     }
@@ -82,6 +106,8 @@ locus SessionStore {
     // happens on the browser side via Max-Age=0 + an empty
     // value. (When a future variant adds a server-side
     // revocation list, `id` flips from advisory to required.)
+    /// Produce the clearing `Set-Cookie:` value (`Max-Age=0`);
+    /// invalidation itself happens in the browser.
     fn invalidate(id: String) -> String {
         let _ = id;
         return "session=; Path=/; HttpOnly; Max-Age=0";

@@ -23,18 +23,17 @@
 //     let ifx = intf::IntFloat { };
 //     let f   = ifx.to_float(42);
 
-// IntFloat — namespace lotus.
+/// Int <-> Float bridge (deprecated: delegates to `std::math`).
 locus IntFloat {
     params { }
 
-    // to_float(n) -- delegate to the native conversion (was an
-    // ASCII roundtrip through parse_float(to_string(n)) before
-    // std::math::int_to_float shipped).
+    /// Delegate to the native conversion (was an ASCII roundtrip through
+    /// parse_float(to_string(n)) before std::math::int_to_float shipped).
     fn to_float(n: Int) -> Float {
         return std::math::int_to_float(n);
     }
 
-    // from_float(f) -- Float -> Int, truncating toward zero.
+    /// Float -> Int, truncating toward zero.
     fn from_float(f: Float) -> Int {
         return std::math::float_to_int(f);
     }

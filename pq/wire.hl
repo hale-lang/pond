@@ -23,6 +23,7 @@
 // ===== big-endian int helpers =====
 
 // be32_append — append `n` as 4 big-endian bytes to a builder.
+/// Append `n` as 4 big-endian bytes to a builder.
 fn be32_append(b: std::bytes::BytesBuilder, n: Int) {
     let b3 = (n / 16777216) - ((n / 16777216) / 256) * 256;
     let b2 = (n / 65536) - ((n / 65536) / 256) * 256;
@@ -34,6 +35,7 @@ fn be32_append(b: std::bytes::BytesBuilder, n: Int) {
     b.append(std::bytes::from_int(b0));
 }
 
+/// Append `n` as 2 big-endian bytes to a builder.
 fn be16_append(b: std::bytes::BytesBuilder, n: Int) {
     let b1 = (n / 256) - ((n / 256) / 256) * 256;
     let b0 = n - (n / 256) * 256;
@@ -41,10 +43,12 @@ fn be16_append(b: std::bytes::BytesBuilder, n: Int) {
     b.append(std::bytes::from_int(b0));
 }
 
+/// Byte at index `i` (0 when out of range).
 fn byte_at(buf: Bytes, i: Int) -> Int {
     return std::bytes::at(buf, i) or 0;
 }
 
+/// Read the 4-byte big-endian int at `off`.
 fn read_be32(buf: Bytes, off: Int) -> Int {
     return byte_at(buf, off) * 16777216
         + byte_at(buf, off + 1) * 65536
@@ -52,6 +56,7 @@ fn read_be32(buf: Bytes, off: Int) -> Int {
         + byte_at(buf, off + 3);
 }
 
+/// Read the 2-byte big-endian int at `off`.
 fn read_be16(buf: Bytes, off: Int) -> Int {
     return byte_at(buf, off) * 256 + byte_at(buf, off + 1);
 }
@@ -60,6 +65,7 @@ fn read_be16(buf: Bytes, off: Int) -> Int {
 
 // build_startup — the v3.0 StartupMessage. No type byte (startup
 // is special): [Int32 len][Int32 196608][k\0v\0...\0].
+/// The v3.0 StartupMessage carrying user and database (no type byte).
 fn build_startup(user: String, database: String) -> Bytes {
     let body = std::bytes::BytesBuilder { initial_cap: 128 };
     // protocol 3.0 = 196608 (0x00030000)
@@ -79,6 +85,7 @@ fn build_startup(user: String, database: String) -> Bytes {
 }
 
 // build_query — simple Query: [Byte 'Q'][Int32 len][sql\0].
+/// Simple Query message: [Byte 'Q'][Int32 len][sql\0].
 fn build_query(sql: String) -> Bytes {
     let sql_bytes = std::bytes::from_string(sql);
     let body_len = len(sql_bytes) + 1 + 4; // sql + NUL + length field
@@ -91,6 +98,7 @@ fn build_query(sql: String) -> Bytes {
 }
 
 // build_terminate — [Byte 'X'][Int32 4]. Graceful close.
+/// Terminate message: [Byte 'X'][Int32 4] (graceful close).
 fn build_terminate() -> Bytes {
     let out = std::bytes::BytesBuilder { initial_cap: 5 };
     out.append(std::bytes::from_int(88)); // 'X' = 88
@@ -106,6 +114,7 @@ fn build_terminate() -> Bytes {
 // server replies with a SINGLE byte, unframed: 'S' (83) = TLS accepted
 // (upgrade the fd), 'N' (78) = TLS not available. See pq.hl
 // __negotiate_tls for the reply handling.
+/// The 8-byte SSLRequest preamble: [Int32 8][Int32 80877103], no type byte.
 fn build_ssl_request() -> Bytes {
     let out = std::bytes::BytesBuilder { initial_cap: 8 };
     be32_append(out, 8); // length, includes the length field itself
@@ -120,6 +129,7 @@ fn build_ssl_request() -> Bytes {
 // The mechanism name is a NUL-terminated cstr; the client-first bytes
 // are length-prefixed (Int32) and NOT NUL-terminated. `client_first`
 // is the full "n,,n=,r=<nonce>" (gs2 header + client-first-bare).
+/// SASLInitialResponse naming SCRAM-SHA-256 with the client-first message.
 fn build_sasl_initial(client_first: String) -> Bytes {
     return build_sasl_initial_as("SCRAM-SHA-256", client_first);
 }
@@ -127,6 +137,7 @@ fn build_sasl_initial(client_first: String) -> Bytes {
 // build_sasl_initial_as — SASLInitialResponse naming `mechanism`
 // (SCRAM-SHA-256, or SCRAM-SHA-256-PLUS when the exchange binds the TLS
 // channel: scram_binding).
+/// SASLInitialResponse naming `mechanism` (SCRAM-SHA-256 or -PLUS).
 fn build_sasl_initial_as(mechanism: String, client_first: String) -> Bytes {
     let cf = std::bytes::from_string(client_first);
     let body = std::bytes::BytesBuilder { initial_cap: len(cf) + 32 };
@@ -145,6 +156,7 @@ fn build_sasl_initial_as(mechanism: String, client_first: String) -> Bytes {
 //   ['p'][Int32 len][client-final]
 // The body is the raw client-final-message "c=biws,r=<nonce>,p=<proof>"
 // — no mechanism, no length prefix (unlike the initial response).
+/// SASLResponse carrying the raw client-final-message.
 fn build_sasl_response(client_final: String) -> Bytes {
     let cf = std::bytes::from_string(client_final);
     let out = std::bytes::BytesBuilder { initial_cap: len(cf) + 5 };
@@ -160,6 +172,7 @@ fn build_sasl_response(client_final: String) -> Bytes {
 // located right after the type byte + length field (offset 5):
 //   0 = AuthenticationOk, 10 = AuthenticationSASL,
 //   11 = AuthenticationSASLContinue, 12 = AuthenticationSASLFinal.
+/// The Int32 sub-code of an Authentication ('R') message.
 fn sasl_r_code(body: Bytes) -> Int {
     return read_be32(body, 5);
 }
@@ -168,6 +181,7 @@ fn sasl_r_code(body: Bytes) -> Int {
 // everything after the Int32 sub-code (offset 9) to the end of the
 // frame (`total`). Code 11 -> server-first-message; code 12 ->
 // server-final-message ("v=<ServerSignature>").
+/// The text payload of a SASLContinue / SASLFinal message.
 fn sasl_r_text(body: Bytes, total: Int) -> String {
     return std::str::from_bytes(std::bytes::slice(body, 9, total));
 }
@@ -196,6 +210,8 @@ fn sasl_r_text(body: Bytes, total: Int) -> String {
 // list below AND pq.hl's ErrorResponse field walk (__parse_error_fields)
 // both use it (pq.hl is a sibling in this seed, so it sees this free fn
 // without import).
+/// Index of the NUL ending the cstr at `off`, or `limit` when none is
+/// found before it.
 fn cstr_end(buf: Bytes, off: Int, limit: Int) -> Int {
     let mut e = off;
     while e < limit {
@@ -209,6 +225,8 @@ fn cstr_end(buf: Bytes, off: Int, limit: Int) -> Int {
 // AuthenticationSASL body, joined with ", " for a diagnostic error
 // detail. Empty string if none are present.
 // @unbounded: concatenates the server's advertised mechanism list, bounded by the message.
+/// The advertised mechanism names from an AuthenticationSASL body,
+/// joined with ", ".
 @unbounded
 fn sasl_mechanisms(body: Bytes, total: Int) -> String {
     let mut off = 9;
@@ -233,12 +251,14 @@ fn sasl_mechanisms(body: Bytes, total: Int) -> String {
 // offering only "SCRAM-SHA-256-PLUS" (channel binding) returns false:
 // -PLUS is a distinct mechanism, spoken only when scram_binding chose it
 // (sasl_offers).
+/// Whether the AuthenticationSASL body advertises exactly "SCRAM-SHA-256".
 fn sasl_offers_scram_sha256(body: Bytes, total: Int) -> Bool {
     return sasl_offers(body, total, "SCRAM-SHA-256");
 }
 
 // sasl_offers — whether the AuthenticationSASL mechanism list names
 // `mechanism` exactly.
+/// Whether the AuthenticationSASL mechanism list names `mechanism`.
 fn sasl_offers(body: Bytes, total: Int, mechanism: String) -> Bool {
     let mut off = 9;
     while off < total {
@@ -269,6 +289,7 @@ fn sasl_offers(body: Bytes, total: Int, mechanism: String) -> Bool {
 // SHA-512 needs that hash, which hale does not expose, and its exchange
 // fails (auth_failed) under prefer or require.
 
+/// Whether `mode` is a valid channel_binding value (disable/prefer/require).
 fn is_valid_channel_binding(mode: String) -> Bool {
     return mode == "disable" || mode == "prefer" || mode == "require";
 }
@@ -280,6 +301,7 @@ fn is_valid_channel_binding(mode: String) -> Bool {
 //   "y"      — SCRAM-SHA-256, gs2 "y,," (could bind; server did not offer)
 //   "n"      — SCRAM-SHA-256, gs2 "n,,"
 //   "refuse" — channel_binding=require cannot be met: fail closed.
+/// Decide the SCRAM channel-binding mode: "plus" | "y" | "n" | "refuse".
 fn scram_binding(mode: String, tls: Bool, offers_plus: Bool, have_hash: Bool) -> String {
     if mode == "disable" { return "n"; }
     let required = mode == "require";
@@ -308,8 +330,11 @@ fn scram_binding(mode: String, tls: Bool, offers_plus: Bool, have_hash: Bool) ->
 // retry/fail-fast classification stays unit-testable offline: the
 // "classification level" test for a behaviour that's otherwise
 // awkward to exercise without a live socket dropping mid-handshake.
+/// The one DbError kind open() retries: a transient mid-handshake read.
 fn sasl_retryable_kind() -> String { return "io"; }
 
+/// Whether a DbError kind from the SASL exchange is definitive (not
+/// retried): auth_failed, unsupported, startup_rejected or tls.
 fn is_fail_fast_kind(kind: String) -> Bool {
     return kind == "auth_failed" || kind == "unsupported"
         || kind == "startup_rejected" || kind == "tls";
@@ -334,24 +359,30 @@ fn is_fail_fast_kind(kind: String) -> Bool {
 // These pure predicates keep the policy offline-testable and are the
 // single source of truth consumed by pq.hl's __negotiate_tls.
 
+/// Whether `mode` is a valid sslmode value
+/// (disable/prefer/require/verify-full).
 fn is_valid_sslmode(mode: String) -> Bool {
     return mode == "disable" || mode == "prefer"
         || mode == "require" || mode == "verify-full";
 }
 
 // sslmode_wants_tls — send the SSLRequest preamble (everything but disable).
+/// Whether sslmode sends the SSLRequest preamble (everything but disable).
 fn sslmode_wants_tls(mode: String) -> Bool {
     return mode != "disable";
 }
 
 // sslmode_requires_tls — on a server 'N' (TLS refused), must we fail closed
 // rather than downgrade to plaintext? require + verify-full: yes.
+/// Whether a refused TLS offer ('N') must fail closed (require,
+/// verify-full).
 fn sslmode_requires_tls(mode: String) -> Bool {
     return mode == "require" || mode == "verify-full";
 }
 
 // sslmode_verify — pass verify=true to std::io::tls::upgrade (authenticate
 // the peer). Only verify-full; require encrypts without verifying.
+/// Whether the TLS upgrade verifies the peer certificate (verify-full).
 fn sslmode_verify(mode: String) -> Bool {
     return mode == "verify-full";
 }
@@ -380,6 +411,8 @@ fn sslmode_verify(mode: String) -> Bool {
 //                       protocol violation (a peer-close BEFORE any byte
 //                       arrives is handled separately in __negotiate_tls
 //                       as the transient "io" case, not here).
+/// Decide the reply byte to SSLRequest: "upgrade" | "plaintext" |
+/// "refuse" | "protocol_error".
 fn classify_ssl_reply(reply_byte: Int, sslmode: String) -> String {
     if reply_byte == 83 { return "upgrade"; }
     if reply_byte == 78 {
@@ -409,6 +442,8 @@ fn classify_ssl_reply(reply_byte: Int, sslmode: String) -> String {
 // mismatch (tears down the offending connection AND every
 // already-opened one) rather than risk that corruption.
 
+/// Whether a pooled connection negotiated a different transport than the
+/// pool settled on (true = mismatch).
 fn pool_tls_mismatch(conn_tls: Bool, pool_tls: Bool) -> Bool {
     return conn_tls != pool_tls;
 }
@@ -416,6 +451,8 @@ fn pool_tls_mismatch(conn_tls: Bool, pool_tls: Bool) -> Bool {
 // pool_tls_mismatch_detail — human-readable detail for the db::DbError
 // pool.hl raises on a homogeneity violation. `idx` is the 0-based index
 // of the offending connection within this open() call.
+/// Human-readable detail for the db::DbError a pool homogeneity
+/// violation raises.
 fn pool_tls_mismatch_detail(idx: Int, conn_tls: Bool, pool_tls: Bool) -> String {
     return "pool connection " + to_string(idx) + " negotiated tls=" + to_string(conn_tls)
         + " but the pool already settled tls=" + to_string(pool_tls)

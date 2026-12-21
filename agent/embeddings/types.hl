@@ -7,32 +7,32 @@
 
 // ----- shape types (pattern 5) -----
 
-// Public-facing record. v0 codegen can't store a cross-seed locus
-// ref in a type field, so the `vector` field is the row-major flat
-// representation as a CSV-encoded String. Callers building an
-// Embedding from a Matrix go via `embedding_from_matrix`. The Store
-// surface itself doesn't consume the Embedding type — callers
-// invoke `add(id, vector, metadata)` with the Matrix directly.
+/// Public-facing embedding record. `vector_csv` is the row-major flat
+/// vector as a CSV-encoded String (a type field cannot hold a Matrix);
+/// build one from a Matrix via `embedding_from_matrix`. Store itself
+/// takes the Matrix directly (`add(id, vector, metadata)`).
 type Embedding {
     id: String;
     vector_csv: String;
     metadata: String;
 }
 
-// One search result. Score is the cosine similarity in [-1, 1].
+/// One search result. `score` is the cosine similarity in [-1, 1].
 type SearchHit {
     id: String;
     score: Float;
     metadata: String;
 }
 
-// Returned as a row-record from `Rows.csv` (newline-separated).
-// Each row is `id\tscore\tmetadata`. Consumers split on '\n' then
-// '\t' (same convention as stdlib's `Rows` shape).
+/// Search result rows in `csv`: newline-separated, each row
+/// `id\tscore\tmetadata`. Consumers split on '\n' then '\t' (same
+/// convention as stdlib's `Rows` shape).
 type Rows {
     csv: String;
 }
 
+/// The single fallible(EmbError) payload for this lib; `kind` is
+/// "dim_mismatch", "bad_k", "zero_magnitude", or "not_found".
 type EmbError {
     kind: String;
 }

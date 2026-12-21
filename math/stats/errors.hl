@@ -5,6 +5,8 @@
 // match CONTRACTS.md: "empty" for an empty input matrix,
 // "out_of_range" for q outside [0, 1].
 
+/// Stats failure: `kind` is "empty" for an empty input matrix or
+/// "out_of_range" for a quantile q outside [0, 1].
 type StatsError {
     kind: String;
 }

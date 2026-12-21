@@ -32,27 +32,39 @@ locus __FdVec {
     capacity { heap data of Int; }
 }
 
+/// Fixed-size connection pool over PgConn (raw socket / TLS handles),
+/// satisfying db::DbDriver for concurrent autocommit query workloads.
 locus PgPool {
     params {
+        /// PostgreSQL server host to dial for every pooled connection.
         host: String = "127.0.0.1";
+        /// PostgreSQL server port to dial for every pooled connection.
         port: Int = 5432;
+        /// Startup user name for every pooled connection.
         user: String = "postgres";
         // password — threaded into each PgConn.open() below; needed
         // only at auth time (SCRAM-SHA-256). Empty = trust auth.
+        /// SCRAM password threaded into each pooled PgConn.open().
         password: String = "";
         // vault — threaded into each pooled PgConn, as `password` is: the
         // name of the vault entry presented instead of it (see PgConn).
+        /// Vault entry name threaded into each pooled PgConn.
         vault: String = "";
+        /// Startup database name for every pooled connection.
         database: String = "postgres";
         // sslmode — threaded into each pooled PgConn.open(). Same four
         // values + default "prefer" as PgConn (see wire.hl). A pool is
         // homogeneous (one host/port/sslmode), so every connection
         // negotiates the SAME transport.
+        /// TLS policy threaded into each pooled PgConn.open().
         sslmode: String = "prefer";
         // tls_options, channel_binding — threaded into each pooled
         // PgConn, as sslmode is (see PgConn).
+        /// TLS options threaded into each pooled PgConn.
         tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
+        /// SCRAM channel binding threaded into each pooled PgConn.
         channel_binding: String = "disable";
+        /// Number of connections to open into the pool.
         size: Int = 4;
 
         opened: Bool = false;
@@ -71,6 +83,7 @@ locus PgPool {
         pool_tls: Bool = false;
     }
 
+    /// Backend identity — always "postgres".
     fn backend() -> String { return "postgres"; }
 
     // open — dial + handshake `size` connections, stash their fds.
@@ -92,6 +105,8 @@ locus PgPool {
     // connection AND every already-opened one, and fails the whole pool
     // closed rather than risk that corruption.
     // @unbounded: one PgConn per pool slot; the loop bound is the configured pool size.
+    /// Dial and handshake `size` connections, stashing their fds / TLS
+    /// handles; fails closed on a TLS-transport mismatch.
     @unbounded
     fn open() -> db::Status {
         let mut i = 0;
@@ -162,6 +177,7 @@ locus PgPool {
     // close() is a handle-table use-after-free (the slot may already
     // have been reused by an unrelated connection), so the guard is
     // load-bearing now, not just tidiness.
+    /// Close every pooled connection (guarded: a second close is a no-op).
     fn close() {
         if !self.opened { return; }
         self.__teardown();
@@ -192,6 +208,8 @@ locus PgPool {
         if idx >= 0 { self.busy.set(idx, 0) or discard; }
     }
 
+    /// Non-query on a pooled connection; exhausted pool returns kind
+    /// "pool_exhausted".
     fn exec(sql: String) -> db::ExecResult {
         let idx = self.__acquire();
         if idx < 0 { return __pool_exhausted_exec(); }
@@ -202,6 +220,7 @@ locus PgPool {
         return r;
     }
 
+    /// SELECT one row on a pooled connection; same shape as PgConn's.
     fn query_one(sql: String) -> db::Row {
         let idx = self.__acquire();
         if idx < 0 { return __pool_exhausted_row(); }
@@ -212,6 +231,7 @@ locus PgPool {
         return r;
     }
 
+    /// SELECT many rows on a pooled connection; same shape as PgConn's.
     fn query_all(sql: String) -> db::Rows {
         let idx = self.__acquire();
         if idx < 0 { return __pool_exhausted_rows(); }
@@ -222,6 +242,7 @@ locus PgPool {
         return r;
     }
 
+    /// Parameterized non-query on a pooled connection ($1/$2/... binds).
     fn exec_params(sql: String, args: db::Args) -> db::ExecResult {
         let idx = self.__acquire();
         if idx < 0 { return __pool_exhausted_exec(); }
@@ -232,6 +253,7 @@ locus PgPool {
         return r;
     }
 
+    /// Parameterized SELECT many rows on a pooled connection.
     fn query_params(sql: String, args: db::Args) -> db::Rows {
         let idx = self.__acquire();
         if idx < 0 { return __pool_exhausted_rows(); }
@@ -246,9 +268,13 @@ locus PgPool {
     // txn needs one pinned connection across begin..commit. Route
     // callers to a dedicated PgConn instead of corrupting a shared
     // one.
+    /// Begin a transaction — unsupported on a pool (kind "unsupported").
     fn begin() -> db::Status { return __pool_no_tx(); }
+    /// Commit the open transaction — unsupported on a pool.
     fn commit() -> db::Status { return __pool_no_tx(); }
+    /// Roll back the open transaction — unsupported on a pool.
     fn rollback() -> db::Status { return __pool_no_tx(); }
+    /// Transaction state — always "n/a (pool)".
     fn tx_status() -> String { return "n/a (pool)"; }
 }
 

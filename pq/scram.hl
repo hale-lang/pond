@@ -22,6 +22,8 @@
 // come from .snapshot(), never .finish() — finish()'d blobs segfault
 // through the crypto/base64 FFI. Everything here uses .snapshot().
 
+/// Parsed server-first-message: nonce, base64 salt, iteration count and
+/// whether the message was well-formed.
 type ScramServerFirst {
     nonce: String = ""; // r= : full nonce (client nonce + server nonce)
     salt_b64: String = ""; // s= : base64 salt
@@ -29,6 +31,8 @@ type ScramServerFirst {
     ok: Bool = false;
 }
 
+/// Derived client-final-message plus the server signature the client
+/// expects back (ok=false with err on failure).
 type ScramClientFinal {
     client_final: String = ""; // "c=biws,r=<nonce>,p=<proof>" to send
     server_sig_b64: String = ""; // expected v= to verify the server with
@@ -41,6 +45,8 @@ type ScramClientFinal {
 // block, so INT(1) is the only block index):
 //   U1 = HMAC(password, salt || INT(1)),  Uk = HMAC(password, U(k-1)),
 //   SaltedPassword = U1 XOR U2 XOR ... XOR Ui.
+/// SaltedPassword = Hi(password, salt, iters): PBKDF2-HMAC-SHA256 with
+/// dkLen = 32 (one output block).
 fn salted_password(@secret password: String, salt: Bytes, iters: Int) -> Bytes {
     let pw = std::bytes::from_string(password);
     let blk = std::bytes::BytesBuilder { initial_cap: len(salt) + 4 };
@@ -70,6 +76,8 @@ fn salted_password(@secret password: String, salt: Bytes, iters: Int) -> Bytes {
 //
 // where cfmwp (client-final-without-proof) = "c=biws,r=<full nonce>"
 // and "biws" is the fixed base64 of the gs2 header "n,,".
+/// Derive the client-final-message and the expected server signature
+/// from the server-first-message.
 fn compute_client_final(@secret password: String, client_first_bare: String,
     server_first: String) -> ScramClientFinal {
         let sf = parse_server_first(server_first);
@@ -120,6 +128,7 @@ fn compute_client_final(@secret password: String, client_first_bare: String,
 // salted_password, in the statement that names it; everything after is
 // derived from SaltedPassword, as in compute_client_final, whose reviewed
 // body is left as it is.
+/// compute_client_final with channel binding: c= base64(gs2 || cbind_data).
 fn compute_client_final_bound(@secret password: String, client_first_bare: String,
     server_first: String, gs2: String, cbind_data: Bytes) -> ScramClientFinal {
         let sf = parse_server_first(server_first);
@@ -167,6 +176,8 @@ fn compute_client_final_bound(@secret password: String, client_first_bare: Strin
 // enormous PBKDF2 iteration count to burn client CPU (Hi() is one
 // HMAC-SHA256 per iteration) — cap it well above any real deployment
 // (postgres/RDS default is 4096) and fail closed above the cap.
+/// Parse r= / s= / i= out of a server-first-message (ok=false when any
+/// field is missing or i= is not positive).
 fn parse_server_first(msg: String) -> ScramServerFirst {
     if !std::str::starts_with(msg, "r=") {
         return ScramServerFirst { ok: false };
@@ -194,6 +205,8 @@ fn parse_server_first(msg: String) -> ScramServerFirst {
 // secret it already holds; the only thing a timing side-channel could
 // leak here is the server's signature, which the wire already handed
 // us in plaintext. Left as-is intentionally, not an oversight.
+/// Check a server-final-message "v=<sig>" against the expected signature
+/// (fail closed: missing or mismatched v= returns false).
 fn verify_server_final(server_final: String, expected_sig_b64: String) -> Bool {
     if !std::str::starts_with(server_final, "v=") { return false; }
     let got = scram_field_after(server_final + ",", "v=");
@@ -205,17 +218,20 @@ fn verify_server_final(server_final: String, expected_sig_b64: String) -> Bool {
 // the SASL username in favour of the StartupMessage user, so the
 // driver passes an empty username -> "n=,r=<nonce>" (confirmed live,
 // daydream-0v2 spike 3).
+/// Build the client-first-bare message: "n=<username>,r=<nonce>".
 fn make_client_first_bare(username: String, nonce: String) -> String {
     return "n=" + username + ",r=" + nonce;
 }
 
 // gs2_header — channel-binding-absent GS2 header. base64("n,,") =
 // "biws", the fixed c= value used in the client-final-message.
+/// The channel-binding-absent GS2 header ("n,,").
 fn gs2_header() -> String { return "n,,"; }
 
 // gs2_header_for — the gs2 header for a binding decision (wire.hl
 // scram_binding): "p=tls-server-end-point,," when the channel is bound,
 // "y,," when it could be but the server did not offer it, else "n,,".
+/// The GS2 header for a binding decision: plus / y / n.
 fn gs2_header_for(binding: String) -> String {
     if binding == "plus" { return "p=tls-server-end-point,,"; }
     if binding == "y" { return "y,,"; }
@@ -226,6 +242,8 @@ fn gs2_header_for(binding: String) -> String {
 // per RFC 5802 nonce constraints). Returns "" if the CSPRNG fails, so
 // the caller can fail the exchange closed rather than send an empty
 // nonce.
+/// A fresh SCRAM client nonce: 18 random bytes, base64url ("" if the
+/// CSPRNG fails).
 fn client_nonce() -> String {
     let rnd = std::os::getrandom(18) or std::bytes::from_string("");
     if len(rnd) == 0 { return ""; }
@@ -248,6 +266,7 @@ fn client_nonce() -> String {
 // Bytes so the very next step (a base64 encode / signature compare)
 // visibly breaks rather than silently authenticating with corrupted
 // material.
+/// Byte-wise XOR of two equal-length Bytes (empty on a length mismatch).
 fn scram_xor(a: Bytes, b: Bytes) -> Bytes {
     let n = len(a);
     if n != len(b) {
@@ -265,6 +284,8 @@ fn scram_xor(a: Bytes, b: Bytes) -> Bytes {
 // scram_field_after — value of a SCRAM attribute: the text after
 // `prefix` up to the next comma (or end of string). "" if the prefix
 // is absent.
+/// Value of a SCRAM attribute: the text after `prefix` up to the next
+/// comma ("" if absent).
 fn scram_field_after(msg: String, prefix: String) -> String {
     let p = std::str::index_of(msg, prefix);
     if p < 0 { return ""; }

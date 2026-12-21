@@ -25,45 +25,37 @@
 // `bindings` block — the bus substrate handles serialization
 // without the owner having to choose a snapshot format.
 
-// Bus topic — fires once per successful `append()`; the payload
-// is the Message that was just appended (subscribers reconstruct
-// post-append history by composing it onto their mirror of the
-// prior state). Decl CO-LOCATED with the publisher: `hale check`
-// still resolves topics file-locally even though build/run accept
-// sibling-file decls since WS3.3 — co-location keeps the
-// verification gate green.
-//
-// **Per-conversation subject derivation gap.** Two distinct
-// Conversation instances share a single wire subject in v1 —
-// every subscriber sees every conversation's traffic. The
-// intended end-state is one hierarchical-topic per conversation
-// (`topic SessionA : ConversationUpdated { subject: "session_a"; }`)
-// so consumers filter at the bus level. See the FRICTION log.
+/// Bus topic — fires once per successful `append()`; the payload is the
+/// Message that was just appended (subscribers reconstruct post-append
+/// history by composing it onto their mirror of the prior state). Decl
+/// co-located with the publisher: `hale check` resolves topics
+/// file-locally.
+///
+/// Per-conversation subject derivation gap: every Conversation instance
+/// shares one wire subject in v1, so every subscriber sees every
+/// conversation's traffic.
 topic ConversationUpdated { payload: Message; }
 
+/// A state-bearing service locus holding chat history for one session.
+/// The `ConversationUpdated` topic fires on every successful append so
+/// downstream consumers can react incrementally without polling.
 locus Conversation {
     params {
-        // The system prompt for this conversation. Empty string
-        // means "no system prompt" (a Conversation that's just
-        // a turn-by-turn history).
+        /// The system prompt for this conversation. Empty string means
+        /// "no system prompt" (a turn-by-turn history only).
         system_prompt: String = "";
 
-        // Cap on the number of messages retained in history.
-        // When `append()` would push the count past this cap,
-        // the oldest messages are dropped to keep the count at
-        // exactly `max_messages`. v1 strategy: simple FIFO
-        // eviction. The storage ceiling is the bounded capacity
-        // (128); a max_messages above it is clamped by the
-        // eviction arithmetic.
+        /// Cap on the number of messages retained in history. When
+        /// `append()` would push the count past this cap, the oldest
+        /// messages are dropped to keep the count at exactly
+        /// `max_messages` (FIFO eviction; clamped to 1..128).
         max_messages: Int = 100;
 
         // -------- Internal state, exposed as params per the
         //          stateful-locus convention --------
 
-        // Retained history, oldest first (2026-07-02 bounded
-        // migration — was a tab-separated String + msg_count
-        // pair; content may now contain tabs). count() IS the
-        // live message count.
+        /// Retained history, oldest first (bounded capacity 128);
+        /// count() is the live message count.
         history: bounded[Message; 128];
     }
     bus {
@@ -81,13 +73,10 @@ locus Conversation {
 
     // --------- Public surface (per CONTRACTS.md) ---------
 
-    // append(m) — record a new message at the end of the
-    // history, fire the `ConversationUpdated` topic.
-    //
-    // If the post-append count would exceed `max_messages`, the
-    // oldest messages are dropped to bring the count back to
-    // `max_messages`. The eviction happens *before* the publish
-    // so subscribers observe an already-bounded state.
+    /// Record a new message at the end of the history and fire the
+    /// `ConversationUpdated` topic. If the post-append count would
+    /// exceed `max_messages`, the oldest messages are dropped first so
+    /// subscribers observe an already-bounded state.
     fn append(m: Message) {
         // Effective retention cap: max_messages clamped to the
         // bounded storage capacity.
@@ -99,21 +88,25 @@ locus Conversation {
             cap = 1;
         }
         // Evict from the front BEFORE pushing when at cap —
-        // shift-left by k then truncate (set/truncate
-        // intrinsics), the bounded drop-front idiom.
-        let n = count(self.history);
+        // shift-left by k then truncate (the bounded list's own
+        // set/truncate methods), the bounded drop-front idiom.
+        let n = self.history.count();
         if n >= cap {
             let k = n - cap + 1;
             let mut j = 0;
             while j < n - k {
-                let mv = at(self.history, j + k)
-                or Message { };
-                set(self.history, j, mv) or raise;
+                self.history.set(j, self.history.at(j + k) or Message { }) or raise;
                 j = j + 1;
             }
-            truncate(self.history, n - k);
+            self.history.truncate(n - k);
         }
-        push(self.history, m) or raise;
+        // Copy the caller's message into a local literal before the
+        // push: a callee that may write through its arguments cannot
+        // take both the locus's record and a parameter the caller
+        // owns (what it writes into one would outlive the other's
+        // arena).
+        let mcopy = Message { role: m.role, content: m.content, ts: m.ts };
+        self.history.push(mcopy) or raise;
 
         // Fire the topic. Subscribers see the just-appended
         // message; if they're maintaining their own mirror they
@@ -121,16 +114,14 @@ locus Conversation {
         ConversationUpdated <- m;
     }
 
-    // history_count() / history_at(i) — the retained-history
-    // read surface (2026-07-02 — replaces the tab-separated
-    // `history()` String). `history_at` returns an empty
-    // Message (role == "") past the end, per the pond ""-
-    // sentinel convention.
+    /// Number of messages currently retained in history.
     fn history_count() -> Int {
-        return count(self.history);
+        return self.history.count();
     }
 
+    /// The retained message at index `i` (oldest first); returns an
+    /// empty Message (role == "") past the end.
     fn history_at(i: Int) -> Message {
-        return at(self.history, i) or Message { };
+        return self.history.at(i) or Message { };
     }
 }

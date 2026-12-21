@@ -53,28 +53,38 @@
 
 import "../db" as db;
 
+/// Driver — the db::DbDriver adapter over a sqlite::Db: all methods are
+/// non-fallible and pack errors into db::* ok/err result fields.
 locus Driver {
     params {
-        // The wrapped same-seed connection (caller-owned).
+        /// The wrapped same-seed connection (caller-owned).
         conn: Db;
 
         // --- private state ---
+
+        /// Transaction status tracked by the adapter ("idle" | "in_tx" |
+        /// "aborted").
         txs: String = "idle"; // "idle" | "in_tx" | "aborted"
+        /// DbError stash (first error wins; see header).
         err_kind: String = ""; // DbError stash (see header)
+        /// Detail of the stashed DbError.
         err_detail: String = "";
+        /// Raw sqlite code of the stashed DbError.
         err_code: Int = 0;
+        /// True when step() hit SQLITE_DONE.
         row_done: Bool = false; // step() hit SQLITE_DONE
     }
 
     // ---- db::DbDriver surface ----
 
+    /// db::DbDriver backend name ("sqlite").
     fn backend() -> String {
         return "sqlite";
     }
 
-    // open — connectivity check. The real open happened at the
-    // wrapped Db's birth; a failed open surfaces here (kind
-    // "open_failed") via the first-call reporting pattern.
+    /// open — connectivity check. The real open happened at the
+    /// wrapped Db's birth; a failed open surfaces here (kind
+    /// "open_failed") via the first-call reporting pattern.
     fn open() -> db::Status {
         self.__clear();
         let _ = self.conn.query_one("SELECT 1") or self.__stash_row(err);
@@ -84,11 +94,12 @@ locus Driver {
         return db::Status { ok: true };
     }
 
-    // close — no-op: the wrapped Db closes in its own dissolve().
+    /// close — no-op: the wrapped Db closes in its own dissolve().
     fn close() {
         let _ = self.txs;
     }
 
+    /// db::DbDriver exec — non-query statement packed into db::ExecResult.
     fn exec(sql: String) -> db::ExecResult {
         self.__clear();
         let r = self.conn.exec(sql) or self.__stash_exec(err);
@@ -102,6 +113,7 @@ locus Driver {
         };
     }
 
+    /// db::DbDriver query_one — first row packed into db::Row.
     fn query_one(sql: String) -> db::Row {
         self.__clear();
         let r = self.conn.query_one(sql) or self.__stash_row(err);
@@ -111,6 +123,7 @@ locus Driver {
         return db::Row { ok: true, data: r.data };
     }
 
+    /// db::DbDriver query_all — all rows packed into db::Rows.
     fn query_all(sql: String) -> db::Rows {
         self.__clear();
         let r = self.conn.query_all(sql) or self.__stash_rows(err);
@@ -128,6 +141,9 @@ locus Driver {
     // NULL). All values bind as text — sqlite's type affinity
     // converts on storage, mirroring the postgres text-format
     // protocol the interface documents.
+
+    /// db::DbDriver exec_params — non-query statement with bound args,
+    /// packed into db::ExecResult.
     fn exec_params(sql: String, args: db::Args) -> db::ExecResult {
         self.__clear();
         let stmt = self.conn.prepare(sql) or self.__stash_int(err);
@@ -151,6 +167,8 @@ locus Driver {
         };
     }
 
+    /// db::DbDriver query_params — SELECT with bound args, packed into
+    /// db::Rows.
     fn query_params(sql: String, args: db::Args) -> db::Rows {
         self.__clear();
         let stmt = self.conn.prepare(sql) or self.__stash_int(err);
@@ -179,6 +197,8 @@ locus Driver {
         return db::Rows { ok: true, csv: csv, n: n };
     }
 
+    /// db::DbDriver begin — issue BEGIN; sets tx_status to "in_tx" on
+    /// success.
     fn begin() -> db::Status {
         let r = self.exec("BEGIN");
         if r.ok {
@@ -188,6 +208,8 @@ locus Driver {
         return db::Status { ok: false, err: r.err };
     }
 
+    /// db::DbDriver commit — issue COMMIT; tx_status becomes "idle" on
+    /// success, "aborted" on failure.
     fn commit() -> db::Status {
         let r = self.exec("COMMIT");
         if r.ok {
@@ -198,6 +220,8 @@ locus Driver {
         return db::Status { ok: false, err: r.err };
     }
 
+    /// db::DbDriver rollback — issue ROLLBACK; tx_status becomes "idle"
+    /// on success, "aborted" on failure.
     fn rollback() -> db::Status {
         let r = self.exec("ROLLBACK");
         if r.ok {
@@ -208,6 +232,7 @@ locus Driver {
         return db::Status { ok: false, err: r.err };
     }
 
+    /// db::DbDriver tx_status — adapter-tracked transaction state.
     fn tx_status() -> String {
         return self.txs;
     }

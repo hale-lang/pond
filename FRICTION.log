@@ -6303,3 +6303,33 @@ own; the rest are here.
   carries the `block` effect class on v0.36.0, so it still blocks its pool.
 - `ffi-symbols-not-namespaced`, `sigwinch-not-surfaced`, the sandbox
   isolation wishlist — unchanged.
+
+## Re-read 2026-12-21 (hale 0.55.0) — re-baseline
+
+The repo-wide re-read for the hale 0.55.0 baseline, run after the
+Handbook v3.9.1 cleanup (additive `std::secret::Credential` on
+agent/llm, `std::secret::Signer` on sessions, `///` docs across all 33
+libraries, internal Duration cleanup). The installed CLI reports
+`hale 0.55.1` (`embedded dna 3220dbf44dec60d3`).
+
+- `COMPILER-BUGS.md` re-probed from each entry's own repro: §§1–14
+  re-ran and **none reproduces** on 0.55.0. § 1 (the forwarded
+  let-bound locus, the last live shape) gives `len=3 [0]=2` and the
+  other discriminator rows the right length; § 2 with `@unbounded` 0
+  findings; § 3 drains and exits 0; § 4 prints `seen=[fuse lit]`; § 5
+  flat at 3.0 MB; § 6 publish returns in ~4 µs with a 300 ms handler;
+  § 7 flat at 3.0 MB; § 8 clean under `LOTUS_ASAN=1`; § 9 flat at
+  3.2 MB over 500k; §§10–13 build and run; § 14 agrees across check,
+  verify and build. The live list is empty; the closed record is in
+  the tail of `COMPILER-BUGS.md`.
+- `hale verify` — 32/33 libraries 0 findings. The single remaining
+  finding repo-wide is upstream's compiler-pinned
+  `pq::salted_password` `@secret` deferral (`PQ_DEFERRED`; allowed by
+  name until `pq` takes a `std::secret::Credential`); 0 errors, 0 other
+  findings.
+- `upstream: stdin-not-parkable` — still open: `std::io::stdin::read_byte`
+  carries the `block` effect class on 0.55.0 (`hale doc std::io::stdin`).
+- `ffi-symbols-not-namespaced`, `sigwinch-not-surfaced`, the sandbox
+  isolation wishlist — unchanged (conventions / wishlist, no ask).
+- F.66: `bounded[T; N]` methods (`count`, `at`, `set`, `push`, `clear`,
+  `truncate`) are the surface — the free-fn spelling retired.

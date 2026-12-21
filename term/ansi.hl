@@ -8,54 +8,64 @@
 // literal escape range, so no language surface beyond string
 // literals is needed.
 
-// SGR reset.
+/// SGR reset.
 fn reset() -> String { return "\x1b[0m"; }
 
 // ---- Cursor ----
 
-// 1-based row/col absolute positioning.
+/// 1-based row/col absolute positioning.
 fn cursor_to(row: Int, col: Int) -> String {
     return "\x1b[" + to_string(row) + ";" + to_string(col) + "H";
 }
 
+/// Move the cursor to the home position (1, 1).
 fn cursor_home() -> String { return "\x1b[H"; }
+/// Hide the cursor (mode 25l).
 fn cursor_hide() -> String { return "\x1b[?25l"; }
+/// Show the cursor (mode 25h).
 fn cursor_show() -> String { return "\x1b[?25h"; }
 
 // ---- Screen ----
 
+/// Clear the whole screen (SGR 2J).
 fn clear_screen() -> String { return "\x1b[2J"; }
+/// Clear the current line (SGR 2K).
 fn clear_line() -> String { return "\x1b[2K"; }
+/// Enter the alternate screen buffer.
 fn alt_screen_on() -> String { return "\x1b[?1049h"; }
+/// Leave the alternate screen buffer.
 fn alt_screen_off() -> String { return "\x1b[?1049l"; }
 
-// Synchronized update (DEC 2026): batch a frame so the
-// terminal repaints once. Unsupported terminals ignore it.
+/// Synchronized update (DEC 2026): batch a frame so the
+/// terminal repaints once. Unsupported terminals ignore it.
 fn sync_on() -> String { return "\x1b[?2026h"; }
+/// End a synchronized update.
 fn sync_off() -> String { return "\x1b[?2026l"; }
 
 // ---- Input modes ----
 
-// SGR mouse reporting (button + motion, mode 1002 + 1006).
+/// SGR mouse reporting (button + motion, mode 1002 + 1006).
 fn mouse_on() -> String { return "\x1b[?1002h\x1b[?1006h"; }
+/// Turn mouse reporting off.
 fn mouse_off() -> String { return "\x1b[?1006l\x1b[?1002l"; }
 
-// Bracketed paste (mode 2004).
+/// Bracketed paste (mode 2004).
 fn paste_on() -> String { return "\x1b[?2004h"; }
+/// Turn bracketed paste off.
 fn paste_off() -> String { return "\x1b[?2004l"; }
 
 // ---- OSC ----
 
-// Terminal window title. (window_title, not title: originally
-// forced by the import-mangler bug FRICTION.log records as
-// `method-name-shadowed-by-fn` — fixed upstream in hale #104 —
-// and kept because it reads better next to Console.title.)
+/// Terminal window title. (window_title, not title: originally
+/// forced by the import-mangler bug FRICTION.log records as
+/// `method-name-shadowed-by-fn` — fixed upstream in hale #104 —
+/// and kept because it reads better next to Console.title.)
 fn window_title(s: String) -> String {
     return "\x1b]0;" + s + "\x07";
 }
 
-// OSC 8 hyperlink: the text renders as a clickable link in
-// supporting terminals, as plain text elsewhere.
+/// OSC 8 hyperlink: the text renders as a clickable link in
+/// supporting terminals, as plain text elsewhere.
 fn hyperlink(url: String, text: String) -> String {
     return "\x1b]8;;" + url + "\x1b\\" + text + "\x1b]8;;\x1b\\";
 }

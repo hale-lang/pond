@@ -13,6 +13,8 @@
 // session TTL granularity (seconds), wrong for fine-grained
 // scheduling (use `std::time::monotonic()` there).
 
+/// Wall-clock seconds since the Unix epoch (CLOCK_REALTIME): stamps
+/// session expiry deadlines and checks them against "now".
 fn now_seconds() -> Int {
     return std::time::now();
 }

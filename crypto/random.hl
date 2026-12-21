@@ -11,6 +11,7 @@
 // callers that need to distinguish "entropy source failed" from
 // "n was 0" can call `std::os::getrandom(n) or <handler>` directly.
 
+/// `n` CSPRNG bytes from `std::os::getrandom`; empty Bytes on IoError.
 fn random_bytes(n: Int) -> Bytes {
     // `std::os::getrandom` already treats n=0 as "return empty
     // without error" (upstream C4 commit), so the early return

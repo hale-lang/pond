@@ -28,9 +28,14 @@
 // text-rendering layer. Sink-shape text renders plain (no
 // badge) to stdout.
 
+/// Human-facing log sink: subscribes to "log.**" and renders each
+/// event as a colored, aligned console line (WARN/ERROR to stderr).
+/// Also wears the `std::text::Sink` shape (write/line/newline).
 locus ConsoleSink {
     params {
+        /// Auto color when true (tty probe / FORCE_COLOR); never when false.
         color: Bool = true;
+        /// Prefix each rendered line with a dim HH:MM:SS clock.
         show_time: Bool = true;
     }
 
@@ -50,20 +55,25 @@ locus ConsoleSink {
 
     // ----- std::text::Sink-shape methods -----
 
+    /// Sink-shape text write: raw text to stdout, no badge or prefix.
     fn write(s: String) {
         print(s);
     }
 
+    /// Sink-shape line write: `s` plus a newline to stdout.
     fn line(s: String) {
         println(s);
     }
 
+    /// Sink-shape blank line to stdout.
     fn newline() {
         println("");
     }
 
     // ----- Log-event subscriber -----
 
+    /// Bus subscriber for "log.**": render the event and print it,
+    /// WARN and ERROR on stderr, everything else on stdout.
     fn on_event(e: std::log::LogEvent) {
         let rendered = self.render(e);
         if e.level == 2 || e.level == 3 {
@@ -73,7 +83,7 @@ locus ConsoleSink {
         }
     }
 
-    // One formatted line, sans trailing newline.
+    /// One formatted line, sans trailing newline.
     fn render(e: std::log::LogEvent) -> String {
         let mut out = "";
         if self.show_time {
@@ -86,7 +96,7 @@ locus ConsoleSink {
         return out + e.msg;
     }
 
-    // Colored, width-5 level badge.
+    /// Colored, width-5 level badge (INFO/WARN/ERROR/DEBUG/TRACE/LOG).
     fn badge(level: Int) -> String {
         if level == 1 { return self.paint("\x1b[36m", "INFO "); }
         if level == 2 { return self.paint("\x1b[33;1m", "WARN "); }
@@ -96,7 +106,7 @@ locus ConsoleSink {
         return self.paint("\x1b[2m", "LOG  ");
     }
 
-    // Wrap s in an SGR prefix + reset when color is on.
+    /// Wrap `s` in an SGR prefix plus reset when color is on.
     fn paint(sgr: String, s: String) -> String {
         if !self.color { return s; }
         return sgr + s + "\x1b[0m";

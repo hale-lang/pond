@@ -54,20 +54,22 @@ fn __router_query_lookup(qs: String, name: String) -> String {
 // reach them via `router::path_param(...)` / `router::query_param(...)`
 // (cross-seed non-fallible free-fn calls lower post-A3 /
 // hale `f9068fa`).
+/// Value captured for path parameter `name` ("" when absent).
 fn path_param(p: RouteParams, name: String) -> String {
     // Parallel bounded pair scan (2026-07-02 — was a TSV walk).
-    let n = count(p.path_keys);
+    let n = p.path_keys.count();
     let mut i = 0;
     while i < n {
-        let k = at(p.path_keys, i) or "";
+        let k = p.path_keys.at(i) or "";
         if k == name {
-            return at(p.path_vals, i) or "";
+            return p.path_vals.at(i) or "";
         }
         i = i + 1;
     }
     return "";
 }
 
+/// Value of query parameter `name` in `p.qs` ("" when absent).
 fn query_param(p: RouteParams, name: String) -> String {
     return __router_query_lookup(p.qs, name);
 }

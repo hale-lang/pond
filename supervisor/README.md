@@ -40,8 +40,8 @@ locus Supervisor {
         strategy:       SupStrategy;
         max_restarts:   Int = 3;
         window_seconds: Int = 60;
-        // internal counters — restart_count, window_start_ns,
-        // children_seen, spec_count, spec_names, spec_restarts
+        // internal counters — restart_count, window_start (Duration),
+        // has_window, children_seen, spec_count, spec_names, spec_restarts
     }
     fn add_child(spec: ChildSpec, child_name: String);
     fn spawn_worker(name: String, kind: String, payload: String,

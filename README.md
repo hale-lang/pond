@@ -32,12 +32,29 @@ You vendor the whole pond repo, then import only the libs you
 use. Each lib lives at its own path under `vendor/pond/`.
 
 > **Compiler compatibility is per library.** The catalogue's recorded
-> baseline is hale 0.36.0 (2026-11-19); a library that needs more says
+> baseline is hale 0.55.0 (2026-12-21); a library that needs more says
 > so in its own README. The libraries that dial TLS (`realtime/nats`,
 > `pq`, `http/client`, `websocket`, `agent/llm`) need hale's
 > `std::io::tls::Options` (RFC #2298 P2): hale v0.40.0 or later. [`CONTRACTS.md`](./CONTRACTS.md) records
 > verification commits, and [`COMPILER-BUGS.md`](./COMPILER-BUGS.md)
 > carries reproduced compiler defects with their own baselines.
+>
+> On hale 0.55.0 the tree is clean end to end: `hale fmt --check .`,
+> `hale test .` (149/149), 41/41 examples build, and `hale verify`
+> passes on 32 of 33 libraries with 0 findings — the only remaining
+> finding is the compiler-pinned `pq::salted_password` `@secret`
+> deferral (`PQ_DEFERRED`; allowed by name until `pq` takes a
+> `std::secret::Credential`), 0 errors, 0 other findings. No compiler
+> defect reproduces: every entry in `COMPILER-BUGS.md` (§§1–14) was
+> re-run from its own repro on 0.55.0 and none survives, so the live
+> list is empty and the closed record is condensed to a tail.
+> Public declarations across all 33 libraries carry `///` docs so
+> `hale doc --sigs <lib>` surfaces clear signatures (the `units`
+> catalogue's individual `unit` lines excepted); additive sealed
+> secrets are `credential: std::secret::Credential` on the
+> `agent/llm` clients and `signer: std::secret::Signer` on
+> `sessions::SessionStore` (both default unset — older callers
+> unchanged).
 
 ## Catalog
 
@@ -137,13 +154,22 @@ three gates:
 
 ```bash
 hale check <lib>/                 # type-check (libs have no fn main)
+hale verify <lib>/                # check + advisories (any finding exits 1)
 hale test  <lib>/                 # unit tests under <lib>/tests/
 hale build <lib>/examples/<demo>/ # then run the binary it emits
+hale doc --sigs <lib>             # public signatures + their /// docs
 ```
 
 `hale test .` runs every lib's tests. A green `hale check` does not
 imply codegen-clean — bare libs never reach codegen — so the test run
-and the example are the real gates.
+and the example are the real gates. `hale verify` is the discipline
+gate: on the recorded hale 0.55.0 baseline it passes 32 of 33
+libraries with 0 findings, and the one remaining finding is the
+compiler-pinned `pq::salted_password` `@secret` deferral (allowed by
+name until `pq` takes a `std::secret::Credential`) — 0 errors, 0 other
+findings. `///` docs sit below `@unbounded` / `@bounded_by`, never on
+file headers or internal `__*` helpers (an orphaned `///` is a verify
+finding).
 
 `sqlite/` and anything linking it (`jobs/`, `migrations/` demos) need
 `libsqlite3-dev` at build time.

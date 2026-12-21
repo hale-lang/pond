@@ -48,6 +48,10 @@ automatically — no extra steps. Local HTTP-only endpoints
 (LM Studio, llama.cpp, Ollama) still work as before; point
 `base_url` at `http://localhost:1234` to dial plaintext.
 
+### Sealed credentials (additive)
+
+`AnthropicClient` and `OpenAiClient` each accept an additive `credential: std::secret::Credential` param (default `std::secret::Credential { }`). When `credential.ready()` it replaces `api_key` for the one wire header (`x-api-key` / `Authorization: Bearer`), revealed only into the wire send. Unset, `api_key` is used exactly as before.
+
 ### Eager-buffering on the streaming path
 
 The streaming surface (`AnthropicClient.stream` /

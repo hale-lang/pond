@@ -42,6 +42,9 @@
 // (dequeue parses the tab-separated row). `payload` is parsed as
 // the row remainder so embedded TABS are safe, but a NEWLINE in
 // the payload is not.
+/// One queued unit of work as it lives in the queue table: `id` is the
+/// row id stamped by `dequeue()`, `kind` / `payload` the discriminator
+/// and opaque arguments, `attempt` / `max_attempts` the retry budget.
 type Job {
     id: Int = 0;
     kind: String = "";
@@ -56,6 +59,8 @@ type Job {
 // `ok = false` → the worker calls `fail(job_id, retry: ...)`
 // where `retry` is `attempt + 1 < max_attempts`. `detail` is a
 // short human-readable diagnostic.
+/// What a JobHandler returns per invocation: ok=true acks the row,
+/// ok=false fails it with `detail` as the diagnostic.
 type JobResult {
     ok: Bool = false;
     detail: String = "";
@@ -72,6 +77,8 @@ type JobResult {
 //                    claimed, or never enqueued).
 // `detail` is the human-readable explanation suitable for log
 // emission.
+/// fallible(JobError) payload across the queue surface: `kind` is
+/// "empty", "db" or "not_found", `detail` is the explanation.
 type JobError {
     kind: String = "";
     detail: String = "";

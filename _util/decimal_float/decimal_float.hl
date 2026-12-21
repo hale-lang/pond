@@ -31,23 +31,22 @@
 //     let f  = df.to_float(170.25d);
 //     let d  = df.from_float(170.25);
 
-// DecimalFloat -- namespace lotus.
+/// Decimal <-> Float bridge: namespace lotus over `std::decimal`.
 locus DecimalFloat {
     params { }
 
-    // to_float(d) -- Decimal -> Float via the substrate's
-    // `std::decimal::to_float` primitive (direct i128 → f64
-    // conversion at scale 9; no String allocation). Compiler
-    // commit `10f51b0` (runtime+codegen: LOTUS_CHUNK_POOL_STATS
-    // + std::decimal::to_float). Same precision profile as the
-    // old ASCII path at scale 9; faster + alloc-free.
+    /// Decimal -> Float via the substrate's `std::decimal::to_float`
+    /// primitive (direct i128 -> f64 conversion at scale 9; no String
+    /// allocation). Compiler commit `10f51b0` (runtime+codegen:
+    /// LOTUS_CHUNK_POOL_STATS + std::decimal::to_float). Same precision
+    /// profile as the old ASCII path at scale 9; faster + alloc-free.
     fn to_float(d: Decimal) -> Float {
         return std::decimal::to_float(d);
     }
 
-    // from_float(f) -- Float -> Decimal via staircase summation.
-    // Whole part is added 1.0d at a time; fractional part is
-    // summed in 0.001d increments (3-decimal precision).
+    /// Float -> Decimal via staircase summation. Whole part is added
+    /// 1.0d at a time; fractional part is summed in 0.001d increments
+    /// (3-decimal precision).
     fn from_float(f: Float) -> Decimal {
         let neg = f < 0.0;
         let mut g = f;
@@ -75,8 +74,7 @@ locus DecimalFloat {
         return mag;
     }
 
-    // abs(d) -- |d| via subtract-from-zero (no std::math::abs for
-    // Decimal in v1).
+    /// |d| via subtract-from-zero (no std::math::abs for Decimal in v1).
     fn abs(d: Decimal) -> Decimal {
         if d < 0.0d {
             return 0.0d - d;
