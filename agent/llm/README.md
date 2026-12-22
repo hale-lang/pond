@@ -36,7 +36,7 @@ String:
   key as `@secret api_key: String` and putting it on the wire in the
   one statement that sends it.
 - An unset credential is reported as
-  `LlmError { kind: "missing_api_key" }` before any dial — what the
+  `LlmError { kind: LlmErrKind::MissingApiKey }` before any dial — what the
   example binary prints with no `ANTHROPIC_API_KEY` in the env.
 - `max_body` is a `ByteCount` (types.hl: `unit B`, `unit KiB = 1024 B`,
   `unit MiB = 1048576 B`, `type ByteCount = quantity Int in B`),
@@ -114,13 +114,25 @@ Per CONTRACTS.md (`pond/CONTRACTS.md § pond/agent/llm/`):
 unit B; unit KiB = 1024 B; unit MiB = 1048576 B;          // 0.55 cut
 type ByteCount = quantity Int in B;                       // max_body's type
 
-type LlmMsg      { role: String; content: String; }
+// 0.55.1 strong-typing pass: the closed sets are @wire_case(snake)
+// enums (auto `parse`/`name`/`variants`/`index`), not Strings.
+@wire_case(snake)
+type Role       = enum { System, User, Assistant, Tool,
+                         Other(String) `json:",other"` };
+@wire_case(snake)
+type StopReason = enum { EndTurn, MaxTokens, StopSequence, ToolUse,
+                         Other(String) `json:",other"` };
+@wire_case(snake)
+type LlmErrKind = enum { BadUrl, Http, ParseFailed, MissingApiKey,
+                         VendorError, Other(String) `json:",other"` };
+
+type LlmMsg      { role: Role; content: String; }
 type LlmRequest  { model: String; system: String;
                    messages: bounded[LlmMsg; 128];
                    max_tokens: Int; temperature: Float; }
-type LlmResponse { text: String; stop_reason: String;
+type LlmResponse { text: String; stop_reason: StopReason;
                    input_tokens: Int; output_tokens: Int; }
-type LlmError    { kind: String; status: Int; detail: String; }
+type LlmError    { kind: LlmErrKind; status: Int; detail: String; }
 
 @sealed locus AnthropicClient {
     params { base_url: String = "https://api.anthropic.com";
@@ -159,8 +171,10 @@ fn feed_chunk(buf: SseBuffer, chunk: Bytes) -> SseBuffer;
 fn next_data_line(buf: SseBuffer) -> __NextResult;
 fn extract_anthropic_delta(json_payload: String) -> String;
 fn extract_openai_delta(json_payload: String) -> String;
-fn extract_anthropic_stop_reason(json_payload: String) -> String;
-fn extract_openai_stop_reason(json_payload: String) -> String;
+fn extract_anthropic_stop_reason(json_payload: String) -> String;  // wire tag
+fn extract_openai_stop_reason(json_payload: String) -> String;      // wire tag
+// Both fold onto the typed enum before it reaches an LlmResponse:
+fn __stop_reason(raw: String) -> StopReason;
 
 // wire.hl — the vendor body builders + response/error parsers
 fn __build_anthropic_body(req: LlmRequest, streaming: Bool) -> String;
@@ -214,7 +228,7 @@ locus Listener {
         print(c.payload);
     }
     fn on_done(d: llm::LlmDoneMsg) {
-        println("[stop=", d.payload.stop_reason, "]");
+        println("[stop=", StopReason::name(d.payload.stop_reason), "]");
     }
 }
 ```

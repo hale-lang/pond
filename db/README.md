@@ -27,11 +27,26 @@ Callers branch on `result.ok` / inspect `result.err`.
 ```hale
 let rows = self.store.query_all("SELECT id, symbol FROM contract");
 if !rows.ok {
-    log::error("db", rows.err.kind, rows.err.detail);
+    log::error("db", db::DbErrKind::name(rows.err.kind), rows.err.detail);
 } else {
     // rows.csv: newline-separated rows, each tab-separated columns
 }
 ```
+
+## Strong types (0.55.1)
+
+The closed sets the interface speaks are `@wire_case(snake)` enums, never
+free strings — an unknown value cannot be constructed:
+
+- `db::DbErrKind` — `None` (success) | `OpenFailed` | `QueryFailed` |
+  `ExecFailed` | `NoRow` | `Constraint` | `Busy` | `Io` | `Protocol` |
+  `Unsupported` | `StartupRejected` | `AuthFailed` | `Tls` | `Config`.
+  `DbError.kind` defaults to `DbErrKind::None`. Round-trip with
+  `db::DbErrKind::parse(s)` / `db::DbErrKind::name(v)`.
+- `db::TxnState` — `Idle` | `InTx` | `Aborted` | `Pool`. The return type
+  of `DbDriver.tx_status()` (`Pool` is what a pool-shaped driver reports).
+- `db::DbBackend` — `Postgres` | `Sqlite` | `Memory`. The return type of
+  `DbDriver.backend()`.
 
 ## Surface
 
@@ -39,8 +54,9 @@ if !rows.ok {
   query_all / exec_params / query_params / begin / commit / rollback /
   tx_status`. See `db.hl`.
 - Result shapes — `DbError`, `Status`, `ExecResult`, `Row`, `Rows`
-  (`types.hl`). Columns are stringly-typed in v0: `Row.data` is
-  tab-separated columns, `Rows.csv` newline-separated rows.
+  (`types.hl`), plus the `DbErrKind` / `TxnState` / `DbBackend` enums.
+  Columns are stringly-typed in v0: `Row.data` is tab-separated columns,
+  `Rows.csv` newline-separated rows.
 - Bind params — `db::Args` (`add` / `add_null` / `count` / `val_at` /
   `null_at`) for the `$1`/`$2` extended-query path (`args.hl`). The
   safe path for any externally-sourced value — escaping/injection is

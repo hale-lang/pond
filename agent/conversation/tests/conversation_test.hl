@@ -1,6 +1,7 @@
 // conversation_test — append/read-back via history_count/history_at,
 // past-end sentinel, FIFO eviction under max_messages (the bounded
-// drop-front migration), and the below-1 cap clamp.
+// drop-front migration), the MaxMessages range clamp, and the below-1
+// cap clamp.
 
 import ".." as conv;
 
@@ -15,31 +16,32 @@ locus ConvTest {
         std::test::assert_eq_str(c.system_prompt, "you are terse",
             "system_prompt retained on the locus");
 
-        c.append(conv::Message { role: "user", content: "hello" });
-        c.append(conv::Message { role: "assistant", content: "hi there" });
-        c.append(conv::Message { role: "user", content: "how are you" });
+        c.append(conv::Message { role: conv::Role::User, content: "hello" });
+        c.append(conv::Message { role: conv::Role::Assistant, content: "hi there" });
+        c.append(conv::Message { role: conv::Role::User, content: "how are you" });
         std::test::assert_eq_int(c.history_count(), 3,
             "three appends retain three messages");
 
         let m0 = c.history_at(0);
-        std::test::assert_eq_str(m0.role, "user", "oldest message first");
+        std::test::assert(m0.role == conv::Role::User, "oldest message first");
         std::test::assert_eq_str(m0.content, "hello", "oldest content kept");
         let m1 = c.history_at(1);
-        std::test::assert_eq_str(m1.role, "assistant", "middle message role");
+        std::test::assert(m1.role == conv::Role::Assistant, "middle message role");
         std::test::assert_eq_str(m1.content, "hi there", "middle content kept");
         let m2 = c.history_at(2);
         std::test::assert_eq_str(m2.content, "how are you", "newest content kept");
 
         // Content may contain tabs since the bounded migration
         // (the TSV caveat is retired).
-        c.append(conv::Message { role: "user", content: "a\tb\tc" });
+        c.append(conv::Message { role: conv::Role::User, content: "a\tb\tc" });
         let mt = c.history_at(3);
         std::test::assert_eq_str(mt.content, "a\tb\tc",
             "tab-bearing content survives verbatim");
 
-        // Past-end read returns the empty-Message sentinel.
+        // Past-end read returns the zero-value Message sentinel.
         let past = c.history_at(99);
-        std::test::assert_eq_str(past.role, "", "past-end role is empty");
+        std::test::assert_eq_str(conv::Role::name(past.role), "user",
+            "past-end role is the zero-value Role::User");
         std::test::assert_eq_str(past.content, "", "past-end content is empty");
 
         // ----- FIFO eviction under max_messages ----------------------
@@ -49,7 +51,7 @@ locus ConvTest {
         let mut i = 0;
         while i < 7 {
             e.append(conv::Message {
-                role: "user",
+                role: conv::Role::User,
                 content: "m" + to_string(i)
             });
             i = i + 1;
@@ -64,12 +66,22 @@ locus ConvTest {
         let e2 = e.history_at(2);
         std::test::assert_eq_str(e2.content, "m6", "newest retained last");
 
-        // ----- cap below 1 clamps to 1 --------------------------------
-        let one = conv::Conversation { max_messages: 0 };
-        one.append(conv::Message { role: "user", content: "first" });
-        one.append(conv::Message { role: "user", content: "second" });
+        // ----- out-of-range caps --------------------------------------
+        // `max_messages` is a `MaxMessages` Int range 1..=10000, so the
+        // constructor narrows: an out-of-range value is rejected at the
+        // literal, and `or clamp` yields the nearest bound.
+        let zero = conv::MaxMessages(0) or clamp;
+        std::test::assert_eq_int(zero, 1,
+            "MaxMessages(0) clamps to its 1 lower bound");
+        let huge = conv::MaxMessages(999999) or clamp;
+        std::test::assert_eq_int(huge, 10000,
+            "MaxMessages(999999) clamps to its 10000 upper bound");
+        // A below-cap value still clamps up to a 1-message history.
+        let one = conv::Conversation { max_messages: conv::MaxMessages(1) or clamp };
+        one.append(conv::Message { role: conv::Role::User, content: "first" });
+        one.append(conv::Message { role: conv::Role::User, content: "second" });
         std::test::assert_eq_int(one.history_count(), 1,
-            "max_messages 0 clamps to a 1-message cap");
+            "a 1-message cap keeps only the newest message");
         let o0 = one.history_at(0);
         std::test::assert_eq_str(o0.content, "second",
             "clamped history keeps only the newest message");

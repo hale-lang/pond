@@ -90,7 +90,7 @@
         }
         if !self.credential.ready() {
             fail LlmError {
-                kind: "missing_api_key",
+                kind: LlmErrKind::MissingApiKey,
                 status: 0,
                 detail: "AnthropicClient: credential is not ready"
             };
@@ -144,7 +144,7 @@
             // free-fn kernel uses for non-bus consumers.
             let mut buf = SseBuffer { buf: body, done: false };
             let text_buf = std::str::builder_new();
-            let mut stop_reason = "";
+            let mut stop_reason = StopReason::Other("");
             while !buf.done {
                 let step = next_data_line(buf);
                 buf = step.remaining;
@@ -159,7 +159,7 @@
                 }
                 let sr = extract_anthropic_stop_reason(step.line);
                 if len(sr) > 0 {
-                    stop_reason = sr;
+                    stop_reason = __stop_reason(sr);
                 }
             }
             let resp = LlmResponse {
@@ -367,7 +367,7 @@ fn __connect_or_llm_err(
         let h = std::io::tls::connect_with(host, port, tls) or - 1;
         if h < 0 {
             fail LlmError {
-                kind: "http",
+                kind: LlmErrKind::Http,
                 status: 0,
                 detail: "TLS connect failed: " + host + ":" + to_string(port)
             };
@@ -377,7 +377,7 @@ fn __connect_or_llm_err(
     let fd = std::io::tcp::connect(host, port) or - 1;
     if fd < 0 {
         fail LlmError {
-            kind: "http",
+            kind: LlmErrKind::Http,
             status: 0,
             detail: "connect failed: " + host + ":" + to_string(port)
         };
@@ -399,23 +399,23 @@ type __ParsedUrl {
 fn __parse_base_url(s: String) -> __ParsedUrl fallible(LlmError) {
     let total = len(s);
     if total <= 0 {
-        fail LlmError { kind: "bad_url", status: 0, detail: "empty base_url" };
+        fail LlmError { kind: LlmErrKind::BadUrl, status: 0, detail: "empty base_url" };
     }
     let sep = std::str::index_of(s, "://");
     if sep < 0 {
-        fail LlmError { kind: "bad_url", status: 0, detail: "missing scheme://" };
+        fail LlmError { kind: LlmErrKind::BadUrl, status: 0, detail: "missing scheme://" };
     }
     let scheme = s[0..sep];
     if scheme != "http" && scheme != "https" {
         fail LlmError {
-            kind: "bad_url",
+            kind: LlmErrKind::BadUrl,
             status: 0,
             detail: "unsupported scheme: " + scheme + " (need http or https)"
         };
     }
     let after = sep + 3;
     if after >= total {
-        fail LlmError { kind: "bad_url", status: 0, detail: "missing host" };
+        fail LlmError { kind: LlmErrKind::BadUrl, status: 0, detail: "missing host" };
     }
     let tail = s[after..total];
     let tail_len = len(tail);
@@ -438,11 +438,11 @@ fn __parse_base_url(s: String) -> __ParsedUrl fallible(LlmError) {
         let port_str = authority[(port_sep + 1)..auth_len];
         port = std::str::parse_int(port_str) or 0;
         if port <= 0 {
-            fail LlmError { kind: "bad_url", status: 0, detail: "bad port" };
+            fail LlmError { kind: LlmErrKind::BadUrl, status: 0, detail: "bad port" };
         }
     }
     if len(host) <= 0 {
-        fail LlmError { kind: "bad_url", status: 0, detail: "empty host" };
+        fail LlmError { kind: LlmErrKind::BadUrl, status: 0, detail: "empty host" };
     }
     return __ParsedUrl { scheme: scheme, host: host, port: port, path: path };
 }
@@ -472,7 +472,7 @@ fn __anthropic_complete(
     let split = __split_http(raw);
     if split.status <= 0 {
         fail LlmError {
-            kind: "http",
+            kind: LlmErrKind::Http,
             status: 0,
             detail: "unparseable response"
         };
@@ -480,7 +480,7 @@ fn __anthropic_complete(
     if split.status >= 400 {
         let detail = __extract_error_detail(split.body);
         fail LlmError {
-            kind: "vendor_error",
+            kind: LlmErrKind::VendorError,
             status: split.status,
             detail: detail
         };
@@ -524,7 +524,7 @@ fn __anthropic_fetch_sse(
     let split = __split_http(raw);
     if split.status <= 0 {
         fail LlmError {
-            kind: "http",
+            kind: LlmErrKind::Http,
             status: 0,
             detail: "unparseable response"
         };
@@ -532,7 +532,7 @@ fn __anthropic_fetch_sse(
     if split.status >= 400 {
         let detail = __extract_error_detail(split.body);
         fail LlmError {
-            kind: "vendor_error",
+            kind: LlmErrKind::VendorError,
             status: split.status,
             detail: detail
         };

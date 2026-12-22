@@ -45,11 +45,12 @@ locus Conversation {
         /// "no system prompt" (a turn-by-turn history only).
         system_prompt: String = "";
 
-        /// Cap on the number of messages retained in history. When
-        /// `append()` would push the count past this cap, the oldest
-        /// messages are dropped to keep the count at exactly
-        /// `max_messages` (FIFO eviction; clamped to 1..128).
-        max_messages: Int = 100;
+        /// Cap on the number of messages retained in history
+        /// (`MaxMessages`, 1..=10000). When `append()` would push the
+        /// count past the smaller of this cap and the bounded storage
+        /// capacity (128), the oldest messages are dropped so the count
+        /// stays at exactly the effective cap (FIFO eviction).
+        max_messages: MaxMessages = 100;
 
         // -------- Internal state, exposed as params per the
         //          stateful-locus convention --------
@@ -78,12 +79,13 @@ locus Conversation {
     /// exceed `max_messages`, the oldest messages are dropped first so
     /// subscribers observe an already-bounded state.
     fn append(m: Message) {
-        // Effective retention cap: max_messages clamped to the
-        // bounded storage capacity.
-        let mut cap = self.max_messages;
-        if cap > 128 {
-            cap = 128;
-        }
+        // Effective retention cap: the typed max_messages clamped down
+        // to what the bounded storage can actually hold.
+        let mut cap = if self.max_messages < 128 {
+            self.max_messages
+        } else {
+            MaxMessages(128) or clamp
+        };
         if cap < 1 {
             cap = 1;
         }
@@ -119,8 +121,8 @@ locus Conversation {
         return self.history.count();
     }
 
-    /// The retained message at index `i` (oldest first); returns an
-    /// empty Message (role == "") past the end.
+    /// The retained message at index `i` (oldest first); returns a
+    /// zero-value Message (`content == ""`) past the end.
     fn history_at(i: Int) -> Message {
         return self.history.at(i) or Message { };
     }

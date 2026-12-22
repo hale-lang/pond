@@ -40,10 +40,10 @@ fn sign_payload(
 // it. Failure modes (each yields a typed SessionError the caller
 // addresses via `or`):
 //
-//   - "missing"   — no `session=` pair in the header
-//   - "malformed" — present but not <b64>.<b64> shape
-//   - "tampered"  — HMAC doesn't match (signer.verify)
-//   - "expired"   — payload's deadline is past `now`
+//   - Missing   — no `session=` pair in the header
+//   - Malformed — present but not <b64>.<b64> shape
+//   - Tampered  — HMAC doesn't match (signer.verify)
+//   - Expired   — payload's deadline is past `now`
 //
 // The key is never revealed: verification is `signer.verify(payload,
 // mac)` inside the sealed signer, which compares in constant time.
@@ -66,11 +66,11 @@ fn verify_cookie(
 fn __cookie_parts(cookie_header: String) -> CookieParts fallible(SessionError) {
     let value = extract_session_cookie(cookie_header);
     if len(value) <= 0 {
-        fail SessionError { kind: "missing" };
+        fail SessionError { kind: SessionErrKind::Missing };
     }
     let parts = __decode_cookie_value(value);
     if !parts.ok {
-        fail SessionError { kind: "malformed" };
+        fail SessionError { kind: SessionErrKind::Malformed };
     }
     return parts;
 }
@@ -83,7 +83,7 @@ fn __finish_verify(
     now_seconds: Int
 ) -> Session fallible(SessionError) {
     if !mac_ok {
-        fail SessionError { kind: "tampered" };
+        fail SessionError { kind: SessionErrKind::Tampered };
     }
     // Authentic. Now check expiry.
     let exp = __payload_expires_at(payload);
@@ -91,14 +91,14 @@ fn __finish_verify(
         // Authentic payload that we can't parse the expiry of —
         // tag it as malformed (the HMAC verified the bytes
         // themselves, so the format is the actual problem).
-        fail SessionError { kind: "malformed" };
+        fail SessionError { kind: SessionErrKind::Malformed };
     }
     if now_seconds > exp {
-        fail SessionError { kind: "expired" };
+        fail SessionError { kind: SessionErrKind::Expired };
     }
     let session = __parse_payload(payload);
     if len(session.id) <= 0 {
-        fail SessionError { kind: "malformed" };
+        fail SessionError { kind: SessionErrKind::Malformed };
     }
     return session;
 }

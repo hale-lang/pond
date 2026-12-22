@@ -15,7 +15,7 @@ locus ErrProbe {
 }
 
 fn remove_err(p: ErrProbe, e: emb::EmbError) {
-    p.set_kind(e.kind);
+    p.set_kind(emb::EmbErrKind::name(e.kind));
 }
 
 fn near_eq(actual: Float, expected: Float, msg: String) {

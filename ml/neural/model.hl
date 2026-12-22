@@ -129,8 +129,9 @@ locus Model {
     }
 
     /// Replace the model's full state from a snapshot-shaped Bytes
-    /// payload and bump `gen`. Fails with NnError { kind: "decode_failed" }
-    /// on a decode failure, leaving state untouched.
+    /// payload and bump `gen`. Fails with NnError
+    /// { kind: NnErrKind::DecodeFailed } on a decode failure, leaving
+    /// state untouched.
     fn apply_delta(d: Bytes) -> () fallible(NnError) {
         let s = std::str::from_bytes(d);
         let total = len(s);
@@ -148,7 +149,7 @@ locus Model {
         }
         if nl < 0 {
             fail NnError {
-                kind: "decode_failed",
+                kind: NnErrKind::DecodeFailed,
                 detail: "missing newline meta delimiter",
             };
         }
@@ -201,16 +202,10 @@ locus Model {
     // sqrt(1 / input_dim); biases start at 0.0.
     //
     /// Append a dense layer with `input_dim -> output_dim` and the given
-    /// activation, allocating its weight (Xavier-uniform initialized) and
-    /// zero bias windows in the param buffer. Unknown activations fall
-    /// back to "linear".
-    fn add_dense(input_dim: Int, output_dim: Int, activation: String) {
-        // Validate activation; unknown falls back to linear.
-        let act_raw = canonical_activation(activation);
-        let mut act = act_raw;
-        if act_raw == "unknown" {
-            act = "linear";
-        }
+    /// `Activation`, allocating its weight (Xavier-uniform initialized)
+    /// and zero bias windows in the param buffer.
+    fn add_dense(input_dim: Int, output_dim: Int, activation: Activation) {
+        let act = activation;
         // Compute windows.
         let w_off = self.params_len;
         let w_cnt = output_dim * input_dim;
@@ -237,8 +232,8 @@ locus Model {
         }
         self.params_len = b_off + b_cnt;
 
-        // Append metadata.
-        let act_use = act;
+        // Append metadata (wire spelling of the activation enum).
+        let act_use = Activation::name(act);
         let row = to_string(input_dim) + "," + to_string(output_dim)
             + "," + act_use;
         if self.layer_count == 0 {
@@ -280,14 +275,14 @@ locus Model {
     // @unbounded: the sweep is over LAYERS (<= 4 for the supported class), not samples; every Matrix is reclaimed at this call's exit.
     @unbounded
     /// Single forward + backward + SGD update on one sample; returns
-    /// the per-sample MSE loss. Fails with NnError (empty_model /
-    /// shape_mismatch) on the value channel.
+    /// the per-sample MSE loss. Fails with NnError (NnErrKind::EmptyModel
+    /// / NnErrKind::ShapeMismatch) on the value channel.
     fn train_step(x: mat::Matrix, y: mat::Matrix, lr: Float)
         -> Float fallible(NnError)
     {
         if self.layer_count == 0 {
             fail NnError {
-                kind: "empty_model",
+                kind: NnErrKind::EmptyModel,
                 detail: "train_step() called with no layers",
             };
         }
@@ -295,13 +290,13 @@ locus Model {
         let last = self.layer_at(self.layer_count - 1);
         if x.len() != first.input_dim {
             fail NnError {
-                kind: "shape_mismatch",
+                kind: NnErrKind::ShapeMismatch,
                 detail: "input length doesn't match first layer input_dim",
             };
         }
         if y.len() != last.output_dim {
             fail NnError {
-                kind: "shape_mismatch",
+                kind: NnErrKind::ShapeMismatch,
                 detail: "target length doesn't match last layer output_dim",
             };
         }
@@ -452,26 +447,27 @@ locus Model {
 // as a length-input_dim vector). Returns an output Matrix of
 // shape output_dim x 1.
 //
-// Empty model → `fail` kind="empty_model". Shape mismatch
+// Empty model → `fail` kind=NnErrKind::EmptyModel. Shape mismatch
 // (input length doesn't match first-layer input_dim) →
-// `fail` kind="shape_mismatch". Both route up the value
+// `fail` kind=NnErrKind::ShapeMismatch. Both route up the value
 // channel; callers address with `or raise` / `or <substitute>`.
 // @unbounded: the sweep is over LAYERS (<= 4 for the supported class); every Matrix is reclaimed at this call's exit.
 @unbounded
 /// Run the model on input `x` (length-input_dim vector) and return the
-/// `output_dim x 1` output Matrix. Fails with NnError ("empty_model" /
-/// "shape_mismatch") on the value channel.
+/// `output_dim x 1` output Matrix. Fails with NnError
+/// (NnErrKind::EmptyModel / NnErrKind::ShapeMismatch) on the value
+/// channel.
 fn forward(model: Model, x: mat::Matrix) -> mat::Matrix fallible(NnError) {
     if model.layer_count == 0 {
         fail NnError {
-            kind: "empty_model",
+            kind: NnErrKind::EmptyModel,
             detail: "forward() called with no layers",
         };
     }
     let first = model.layer_at(0);
     if x.len() != first.input_dim {
         fail NnError {
-            kind: "shape_mismatch",
+            kind: NnErrKind::ShapeMismatch,
             detail: "input length doesn't match first layer input_dim",
         };
     }

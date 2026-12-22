@@ -5,10 +5,10 @@
 import ".." as term;
 
 fn main() {
-    let st0 = term::Styler { profile: 0 };
-    let st1 = term::Styler { profile: 1 };
-    let st2 = term::Styler { profile: 2 };
-    let st3 = term::Styler { profile: 3 };
+    let st0 = term::Styler { profile: term::ColorProfile::Ascii };
+    let st1 = term::Styler { profile: term::ColorProfile::Ansi16 };
+    let st2 = term::Styler { profile: term::ColorProfile::Ansi256 };
+    let st3 = term::Styler { profile: term::ColorProfile::TrueColor };
 
     // ---- rgb packing ----
     std::test::assert_eq_int(term::rgb(255, 135, 0), 33523456,
@@ -16,12 +16,12 @@ fn main() {
     std::test::assert_eq_int(term::rgb(0, 0, 0), 16777216,
         "rgb(0,0,0) is the truecolor floor");
 
-    // ---- profile 0: passthrough ----
+    // ---- profile Ascii: passthrough ----
     std::test::assert_eq_str(
         st0.apply(term::Style { fg: 214, bold: true }, "WARN"), "WARN",
-        "profile 0 returns text unchanged");
+        "profile Ascii returns text unchanged");
     std::test::assert_eq_str(st0.prefix(term::Style { bold: true }), "",
-        "profile 0 prefix is empty");
+        "profile Ascii prefix is empty");
 
     // ---- all-default style: no wrapping even in color profiles ----
     std::test::assert_eq_str(st3.apply(term::Style { }, "plain"), "plain",
@@ -56,30 +56,39 @@ fn main() {
         "\x1b[38;2;255;135;0m", "truecolor fg uses 38;2;r;g;b");
 
     // ---- downgrade ladder for rgb(255,135,0) ----
-    // profile 2: quantize to the 6x6x6 cube -> xterm 208.
+    // profile Ansi256: quantize to the 6x6x6 cube -> xterm 208.
     std::test::assert_eq_str(
         st2.prefix(term::Style { fg: term::rgb(255, 135, 0) }),
         "\x1b[38;5;208m", "truecolor quantizes to 256-palette 208");
-    // profile 1: 208 folds to bright yellow (11).
+    // profile Ansi16: 208 folds to bright yellow (11).
     std::test::assert_eq_str(
         st1.prefix(term::Style { fg: term::rgb(255, 135, 0) }),
         "\x1b[38;5;11m", "256 index folds to base-16 bright yellow");
-    // profile 1 keeps base-16 indices as-is.
+    // profile Ansi16 keeps base-16 indices as-is.
     std::test::assert_eq_str(st1.prefix(term::Style { fg: 9 }),
-        "\x1b[38;5;9m", "base-16 index passes profile 1 untouched");
+        "\x1b[38;5;9m", "base-16 index passes profile Ansi16 untouched");
 
     // ---- fit_color ----
-    std::test::assert_eq_int(term::fit_color(3, 12345678), 12345678,
-        "profile 3 passes any value through");
-    std::test::assert_eq_int(term::fit_color(2, 200), 200,
-        "256-index passes profile 2 untouched");
-    std::test::assert_eq_int(term::fit_color(0, -1), -1,
+    std::test::assert_eq_int(
+        term::fit_color(term::ColorProfile::TrueColor, 12345678), 12345678,
+        "profile TrueColor passes any value through");
+    std::test::assert_eq_int(
+        term::fit_color(term::ColorProfile::Ansi256, 200), 200,
+        "256-index passes profile Ansi256 untouched");
+    std::test::assert_eq_int(
+        term::fit_color(term::ColorProfile::Ascii, -1), -1,
         "no-color stays no-color");
     // Gray 128 -> gray-ramp index 244 on 256, then 7 on 16.
-    std::test::assert_eq_int(term::fit_color(2, term::rgb(128, 128, 128)),
+    std::test::assert_eq_int(
+        term::fit_color(term::ColorProfile::Ansi256, term::rgb(128, 128, 128)),
         244, "mid gray quantizes to gray ramp 244");
-    std::test::assert_eq_int(term::fit_color(1, term::rgb(128, 128, 128)),
+    std::test::assert_eq_int(
+        term::fit_color(term::ColorProfile::Ansi16, term::rgb(128, 128, 128)),
         7, "mid gray folds to base-16 white (7)");
+    // Profile Ascii carries no color at all.
+    std::test::assert_eq_int(
+        term::fit_color(term::ColorProfile::Ascii, term::rgb(128, 128, 128)),
+            -1, "profile Ascii drops every color");
 
     // ---- quantize_256 corners ----
     std::test::assert_eq_int(term::quantize_256(0), 16,
@@ -111,11 +120,41 @@ fn main() {
     std::test::assert_eq_int(term::approx_16(255), 15,
         "lightest gray -> bright white");
 
-    // ---- profile_name ----
-    std::test::assert_eq_str(term::profile_name(0), "plain", "name 0");
-    std::test::assert_eq_str(term::profile_name(1), "ansi16", "name 1");
-    std::test::assert_eq_str(term::profile_name(2), "ansi256", "name 2");
-    std::test::assert_eq_str(term::profile_name(3), "truecolor", "name 3");
-    std::test::assert_eq_str(term::profile_name(9), "unknown",
-        "out-of-range profile");
+    // ---- ColorProfile: wire spelling + parse/name round trip ----
+    std::test::assert_eq_str(
+        term::ColorProfile::name(term::ColorProfile::Ascii), "ascii",
+        "name Ascii");
+    std::test::assert_eq_str(
+        term::ColorProfile::name(term::ColorProfile::Ansi16), "ansi16",
+        "name Ansi16");
+    std::test::assert_eq_str(
+        term::ColorProfile::name(term::ColorProfile::Ansi256), "ansi256",
+        "name Ansi256");
+    std::test::assert_eq_str(
+        term::ColorProfile::name(term::ColorProfile::TrueColor),
+        "true_color", "name TrueColor");
+    let parsed = term::ColorProfile::parse("ansi256") or term::ColorProfile::Ascii;
+    std::test::assert(parsed == term::ColorProfile::Ansi256,
+        "ColorProfile::parse(ansi256)");
+    let bogus = term::ColorProfile::parse("nope") or term::ColorProfile::Ascii;
+    std::test::assert(bogus == term::ColorProfile::Ascii,
+        "ColorProfile::parse falls back on an unknown profile");
+
+    // ---- profile_name / detect_profile: the enum's own wire spelling ----
+    std::test::assert_eq_str(
+        term::profile_name(term::ColorProfile::Ascii), "ascii", "name ascii");
+    std::test::assert_eq_str(
+        term::profile_name(term::ColorProfile::Ansi16), "ansi16", "name ansi16");
+    std::test::assert_eq_str(
+        term::profile_name(term::ColorProfile::Ansi256), "ansi256",
+        "name ansi256");
+    std::test::assert_eq_str(
+        term::profile_name(term::ColorProfile::TrueColor), "true_color",
+        "name true_color");
+    // detect_profile() never returns Auto; Auto resolves through it.
+    let detected = term::detect_profile();
+    std::test::assert(detected != term::ColorProfile::Auto,
+        "detect_profile() never returns Auto");
+    std::test::assert(term::resolve_profile(detected) == detected,
+        "an explicit profile resolves to itself");
 }

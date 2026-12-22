@@ -6,13 +6,37 @@
 //
 // Surface contract: pond/CONTRACTS.md § pond/agent/conversation/.
 
-/// A single chat-history entry. `role` is one of "user" / "assistant" /
-/// "system" (an opaque string the LLM vendors validate downstream);
+/// Cap on the number of messages a Conversation retains (`Conversation.max_messages`):
+/// at least 1, at most 10000. A caller may ask for more than the bounded
+/// storage holds (128); `append()` still clamps the effective cap down
+/// to what the storage can keep.
+type MaxMessages = Int { range: 1..=10000; };
+
+@wire_case(snake)
+/// The role a history entry was spoken by, on the wire as the LLM
+/// vendors' own snake spelling. `Other(String)` keeps a role this
+/// library does not model verbatim instead of failing.
+type Role = enum {
+    /// The system prompt: sets the assistant's behaviour for the whole
+    /// conversation.
+    System,
+    /// A turn from the asker.
+    User,
+    /// A reply from the assistant.
+    Assistant,
+    /// The result of a tool call.
+    Tool,
+    /// A role this library does not model; carries the raw wire string.
+    Other(String) `json:",other"`
+};
+
+/// A single chat-history entry. `role` is the typed turn role (an
+/// opaque-string role a vendor adds stays `Role::Other(raw)`);
 /// `content` is the message body verbatim; `ts` records when the message
 /// was appended. Retained in a bounded[Message; 128] history on the
 /// Conversation locus, read via `history_count()` / `history_at(i)`.
 type Message {
-    role: String = "";
+    role: Role = Role::User;
     content: String = "";
     ts: Time = `1970-01-01T00:00:00Z`;
 }

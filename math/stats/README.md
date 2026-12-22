@@ -36,7 +36,7 @@ locus OnlineMoments {                    // Welford running stats
     fn current_var() -> Float;
 }
 
-type StatsError { kind: String; }        // "empty" | "out_of_range"
+type StatsError { kind: StatsErrKind; }  // @wire_case(snake) enum
 ```
 
 ### Free fns (pattern 6)
@@ -48,9 +48,9 @@ type StatsError { kind: String; }        // "empty" | "out_of_range"
 - `stddev(xs)` — `std::math::sqrt(variance(xs))`.
 - `quantile(xs, q)` — q-th quantile with linear interpolation
   between order statistics (the "type 7" / R-default convention).
-  Fallible: `"empty"` for `xs.len() == 0`, `"out_of_range"` for
-  `q < 0.0 || q > 1.0`. Copies into a 1xN scratch Matrix and sorts;
-  does NOT mutate the input.
+  Fallible: `StatsErrKind::Empty` for `xs.len() == 0`,
+  `StatsErrKind::OutOfRange` for `q < 0.0 || q > 1.0`. Copies into a
+  1xN scratch Matrix and sorts; does NOT mutate the input.
 - `min_max(xs)` — returns a 1x2 Matrix `[min, max]`. Empty input
   returns `[0.0, 0.0]`.
 
@@ -82,11 +82,18 @@ match the empty-as-zero convention. (v0.8.1's narrowed
 two-channel rule would now permit fallible locus methods, but
 this lib has no errors to surface, so the shape stays.)
 
+## Error vocabulary (0.55.1 strong typing)
+
+`StatsError.kind` is the `@wire_case(snake)` enum `stats::StatsErrKind` —
+`Empty` (`"empty"`) | `OutOfRange` (`"out_of_range"`). An unknown tag
+cannot be constructed; round-trip the wire spelling with
+`stats::StatsErrKind::parse(s)` / `stats::StatsErrKind::name(v)`.
+
 ## Files
 
 - `stats.hl` — the five free fns + `import "../matrix" as mat`.
 - `online_moments.hl` — the `OnlineMoments` locus.
-- `errors.hl` — `type StatsError`.
+- `errors.hl` — `type StatsError` + the `StatsErrKind` enum.
 - `examples/stats-demo/main.hl` — small demo: batch mean+stddev,
   Welford on a stream, equivalence check.
 

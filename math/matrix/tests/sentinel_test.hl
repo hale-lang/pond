@@ -41,4 +41,12 @@ fn main() {
     // nan_sentinel round-trips through is_nan.
     std::test::assert(mat::is_nan(mat::nan_sentinel()), "nan_sentinel() is_nan");
     std::test::assert(!mat::is_nan(0.0), "0.0 is not NaN");
+
+    // ---- typed closed set: MatrixErrKind wire spelling ----
+    std::test::assert_eq_str(mat::MatrixErrKind::name(mat::MatrixErrKind::ShapeMismatch),
+        "shape_mismatch", "MatrixErrKind ShapeMismatch wire name");
+    std::test::assert_eq_str(mat::MatrixErrKind::name(mat::MatrixErrKind::Empty),
+        "empty", "MatrixErrKind Empty wire name");
+    let parsed = mat::MatrixErrKind::parse("empty") or mat::MatrixErrKind::ShapeMismatch;
+    std::test::assert(parsed == mat::MatrixErrKind::Empty, "MatrixErrKind::parse(empty)");
 }

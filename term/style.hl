@@ -14,9 +14,13 @@
 //
 // Styler is profile-aware: truecolor values quantize to the
 // 6x6x6 cube + gray ramp on 256-color profiles, and palette
-// values fold to the base 16 on 16-color profiles. Profile 0
+// values fold to the base 16 on 16-color profiles. Profile Ascii
 // passes text through untouched, so the same call sites work
 // piped / NO_COLOR'd with zero branching at the caller.
+//
+// Strong-typing pass (hale 0.55.1): `profile` is the `ColorProfile`
+// wire_case enum (Auto | Ascii | Ansi16 | Ansi256 | TrueColor), never
+// a magic Int; `Auto` resolves through `detect_profile()` at use.
 
 /// Style — SGR attribute bundle for one styled fragment: fg/bg color
 /// codes plus bold/dim/italic/underline/reverse/strike flags.
@@ -40,16 +44,17 @@ fn rgb(r: Int, g: Int, b: Int) -> Int {
 
 /// Styler — profile-aware SGR renderer: truecolor values quantize to
 /// the 6x6x6 cube + gray ramp on 256-color profiles and palette values
-/// fold to base 16 on 16-color profiles; profile 0 passes through.
+/// fold to base 16 on 16-color profiles; profile Ascii passes through.
 locus Styler {
     params {
-        /// 0 = plain, 1 = ansi16, 2 = ansi256, 3 = truecolor.
-        /// Pass term::detect_profile() for environment-derived.
-        profile: Int = 3;
+        /// Color profile; `Auto` (the default) resolves from the
+        /// environment at apply time (`detect_profile()`). Pass an
+        /// explicit profile to pin the depth.
+        profile: ColorProfile = ColorProfile::Auto;
     }
 
     /// Wrap s in the SGR sequences st declares, terminated by a
-    /// reset. Profile 0 (or an all-default Style) returns s
+    /// reset. Profile Ascii (or an all-default Style) returns s
     /// unchanged.
     fn apply(st: Style, s: String) -> String {
         return style_apply(self.profile, st, s);
@@ -65,21 +70,29 @@ locus Styler {
 // ---- Profile-parametric core (free fns) ----
 //
 // The Styler lotus delegates here; Console (console.hl) and any
-// caller that already holds a profile Int can use these
+// caller that already holds a ColorProfile can use these
 // directly without instantiating a Styler.
 
+/// Resolve `Auto` to the environment-derived profile
+/// (`detect_profile()`); any explicit profile passes through.
+fn resolve_profile(profile: ColorProfile) -> ColorProfile {
+    if profile == ColorProfile::Auto { return detect_profile(); }
+    return profile;
+}
+
 /// Wrap `s` in the SGR prefix for `st` under `profile` plus a reset;
-/// profile 0 or an all-default Style returns `s` unchanged.
-fn style_apply(profile: Int, st: Style, s: String) -> String {
+/// profile Ascii or an all-default Style returns `s` unchanged.
+fn style_apply(profile: ColorProfile, st: Style, s: String) -> String {
     let seq = style_prefix(profile, st);
     if len(seq) == 0 { return s; }
     return seq + s + "\x1b[0m";
 }
 
 /// The SGR prefix for `st` under `profile` (no reset); empty at
-/// profile 0.
-fn style_prefix(profile: Int, st: Style) -> String {
-    if profile == 0 { return ""; }
+/// profile Ascii.
+fn style_prefix(profile: ColorProfile, st: Style) -> String {
+    let p = resolve_profile(profile);
+    if p == ColorProfile::Ascii { return ""; }
     let mut seq = "";
     if st.bold { seq = seq + "\x1b[1m"; }
     if st.dim { seq = seq + "\x1b[2m"; }
@@ -87,13 +100,13 @@ fn style_prefix(profile: Int, st: Style) -> String {
     if st.underline { seq = seq + "\x1b[4m"; }
     if st.reverse { seq = seq + "\x1b[7m"; }
     if st.strike { seq = seq + "\x1b[9m"; }
-    seq = seq + __color_seq_at(profile, 38, st.fg);
-    seq = seq + __color_seq_at(profile, 48, st.bg);
+    seq = seq + __color_seq_at(p, 38, st.fg);
+    seq = seq + __color_seq_at(p, 48, st.bg);
     return seq;
 }
 
 // One color channel: base 38 = foreground, 48 = background.
-fn __color_seq_at(profile: Int, base: Int, c: Int) -> String {
+fn __color_seq_at(profile: ColorProfile, base: Int, c: Int) -> String {
     let cc = fit_color(profile, c);
     if cc < 0 { return ""; }
     if cc >= 16777216 {
@@ -107,14 +120,16 @@ fn __color_seq_at(profile: Int, base: Int, c: Int) -> String {
 }
 
 /// Downgrade a color value to what the profile can carry.
-fn fit_color(profile: Int, c: Int) -> Int {
+fn fit_color(profile: ColorProfile, c: Int) -> Int {
+    let p = resolve_profile(profile);
     if c < 0 { return -1; }
-    if profile >= 3 { return c; }
+    if p == ColorProfile::Ascii { return -1; }
+    if p == ColorProfile::TrueColor { return c; }
     let mut cc = c;
     if cc >= 16777216 {
         cc = quantize_256(cc - 16777216);
     }
-    if profile <= 1 && cc > 15 {
+    if p == ColorProfile::Ansi16 && cc > 15 {
         cc = approx_16(cc);
     }
     return cc;

@@ -21,7 +21,7 @@ fn err_out(e: sub::SpawnError) -> sub::Output {
     return sub::Output {
         status: sub::ExitStatus { code: -1, signaled: false, signal: 0 },
         stdout: std::bytes::from_string(""),
-        stderr: std::bytes::from_string("ERR:" + e.kind),
+        stderr: std::bytes::from_string("ERR:" + sub::SpawnErrKind::name(e.kind)),
     };
 }
 
@@ -66,4 +66,12 @@ fn main() {
     std::test::assert_eq_int(bad.status.code, -1, "spawn failure substitutes -1");
     std::test::assert_eq_str(std::str::from_bytes(bad.stderr), "ERR:spawn_failed",
         "nonexistent binary fails spawn_failed");
+
+    // ---- typed closed set: SpawnErrKind wire spelling ----
+    std::test::assert_eq_str(sub::SpawnErrKind::name(sub::SpawnErrKind::SpawnFailed),
+        "spawn_failed", "SpawnErrKind wire name");
+    std::test::assert_eq_str(sub::SpawnErrKind::name(sub::SpawnErrKind::Io), "io",
+        "SpawnErrKind Io wire name");
+    let parsed = sub::SpawnErrKind::parse("timeout") or sub::SpawnErrKind::Io;
+    std::test::assert(parsed == sub::SpawnErrKind::Timeout, "SpawnErrKind::parse(timeout)");
 }

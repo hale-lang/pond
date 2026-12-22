@@ -75,6 +75,34 @@ use. Each lib lives at its own path under `vendor/pond/`.
 > carry `///` docs so `hale doc --sigs <lib>` surfaces clear
 > signatures (the `units` catalogue's individual `unit` lines
 > excepted).
+>
+> **Hale 0.55.1 strong-typing pass (2026-12-21).** Every remaining
+> stringly-typed closed set, magic-int enum and untyped unit-suffixed
+> `Int` on the public surface is now a type. Closed sets and error
+> vocabularies are `@wire_case(snake)` / `(kebab)` enums (so an
+> unknown value cannot be constructed and the wire spelling is the
+> enum's own `parse` / `name`); the driver layer is typed end to end
+> — `db::DbDriver.backend()` returns `db::DbBackend`, `tx_status()`
+> returns `db::TxnState`, and `db::DbError.kind` is `db::DbErrKind`
+> with the concrete drivers (`pq`, `sqlite::Driver`, `migrations`)
+> mapping their own enums onto it. Unit-bearing and bounded ints are
+> typed (`ByteCount` with `unit B/KiB/MiB`, `Port = Int { range:
+> 1..=65535 }`, `PoolSize`, `RestartLimit`, `BatchSize`, `WorkerCount`,
+> `AttemptLimit`, `MaxMessages`, `Percent`, `Fps`), identities are
+> `distinct Int` (`MigrationVersion`, `JobId`), and native
+> `Duration` / `Time` replace the remaining bare `_ns` / `_mb` ints.
+> `pq/scram.hl`'s compiler-pinned `salted_password` /
+> `compute_client_final` bodies are untouched (the file's only change
+> is `///` doc comments). This is a BREAKING surface change for
+> consumers of those fields; the `### pond/...` sections of
+> [`CONTRACTS.md`](./CONTRACTS.md) carry the as-built spellings.
+>
+> **Measured on hale 0.55.1 after the strong-typing pass:** 26 active
+> libraries, `hale fmt --check .` clean, `hale verify` clean on 25 of
+> 26 (the only finding repo-wide remains the compiler-pinned
+> `pq::salted_password` `PQ_DEFERRED` advisory), 138/138
+> `hale test .` tests pass, 33/33 examples build, 16/16 rejection
+> fixtures refuse, 0 untracked files.
 
 ## Catalog
 

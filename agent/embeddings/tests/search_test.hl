@@ -15,7 +15,7 @@ locus ErrProbe {
 }
 
 fn rows_err(p: ErrProbe, e: emb::EmbError) -> emb::Rows {
-    p.set_kind(e.kind);
+    p.set_kind(emb::EmbErrKind::name(e.kind));
     return emb::Rows { csv: "" };
 }
 

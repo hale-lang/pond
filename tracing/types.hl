@@ -44,10 +44,18 @@ type Span {
     attrs: String = "";
 }
 
-/// fallible(TraceError) payload for export_otlp: `kind` is a short
-/// machine-readable tag ("io", "non_2xx") and `detail` the human-readable
-/// diagnostic.
+/// Which failure a `TraceError` describes (wire spelling snake_case:
+/// `TraceErrKind::parse(s)` / `TraceErrKind::name(v)`; `Non2xx` reads as
+/// "non2xx" on the wire).
+@wire_case(snake)
+/// Kind of a trace export failure: None | Io | Non2xx.
+type TraceErrKind = enum { None, Io, Non2xx };
+
+/// fallible(TraceError) payload for export_otlp: `kind` names the failure
+/// class (Io = transport failed, Non2xx = collector rejected) and `detail`
+/// the human-readable diagnostic.
 type TraceError {
-    kind: String = "";
+    /// Failure class: None | Io | Non2xx.
+    kind: TraceErrKind = TraceErrKind::None;
     detail: String = "";
 }

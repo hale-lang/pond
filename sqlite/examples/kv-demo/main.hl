@@ -39,35 +39,35 @@ locus KvDemo {
     // substitutes a zero-value so the demo keeps running.
     fn handle_exec(e: sqlite::DbError) -> sqlite::ExecResult {
         self.errors_seen = self.errors_seen + 1;
-        println("[kv-demo] DbError: kind=", e.kind,
+        println("[kv-demo] DbError: kind=", sqlite::SqliteErrKind::name(e.kind),
             " sqlite_code=", to_string(e.sqlite_code),
             " detail=", e.detail);
         return sqlite::ExecResult { };
     }
     fn handle_row(e: sqlite::DbError) -> sqlite::Row {
         self.errors_seen = self.errors_seen + 1;
-        println("[kv-demo] DbError: kind=", e.kind,
+        println("[kv-demo] DbError: kind=", sqlite::SqliteErrKind::name(e.kind),
             " sqlite_code=", to_string(e.sqlite_code),
             " detail=", e.detail);
         return sqlite::Row { };
     }
     fn handle_rows(e: sqlite::DbError) -> sqlite::Rows {
         self.errors_seen = self.errors_seen + 1;
-        println("[kv-demo] DbError: kind=", e.kind,
+        println("[kv-demo] DbError: kind=", sqlite::SqliteErrKind::name(e.kind),
             " sqlite_code=", to_string(e.sqlite_code),
             " detail=", e.detail);
         return sqlite::Rows { };
     }
     fn handle_stmt(e: sqlite::DbError) -> Int {
         self.errors_seen = self.errors_seen + 1;
-        println("[kv-demo] DbError: kind=", e.kind,
+        println("[kv-demo] DbError: kind=", sqlite::SqliteErrKind::name(e.kind),
             " sqlite_code=", to_string(e.sqlite_code),
             " detail=", e.detail);
         return 0;
     }
     fn handle_unit(e: sqlite::DbError) {
         self.errors_seen = self.errors_seen + 1;
-        println("[kv-demo] DbError: kind=", e.kind,
+        println("[kv-demo] DbError: kind=", sqlite::SqliteErrKind::name(e.kind),
             " sqlite_code=", to_string(e.sqlite_code),
             " detail=", e.detail);
     }

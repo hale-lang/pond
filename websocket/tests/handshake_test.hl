@@ -13,7 +13,7 @@ fn rfc_accept() -> String { return "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="; }
 // as -2, anything else as -3 (success is a positive byte count;
 // "need more bytes" is 0).
 fn hs_err(e: ws::WsError) -> Int {
-    if e.kind == "handshake" { return -2; }
+    if e.kind == ws::WsErrKind::Handshake { return -2; }
     return -3;
 }
 

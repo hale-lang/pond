@@ -51,15 +51,15 @@ fn transpose_col_to_row(v: mat::Matrix) -> mat::Matrix {
     return out;
 }
 
-/// Element-wise activation (sigmoid / relu / tanh / linear). Input is a
+/// Element-wise activation over a typed `Activation`. Input is a
 /// column vec; returns a fresh Matrix of the same shape.
-fn apply_activation(z: mat::Matrix, name: String) -> mat::Matrix {
+fn apply_activation(z: mat::Matrix, act: Activation) -> mat::Matrix {
     let n = z.len();
     let out = mat::zeros(z.rows, z.cols);
     let mut i = 0;
     while i < n {
         let v = z.get(i) or 0.0;
-        let av = activate_one(v, name);
+        let av = activate_one(v, act);
         out.set(i, av) or discard;
         i = i + 1;
     }
@@ -86,10 +86,10 @@ fn extract_row_into(m: mat::Matrix, r: Int, cols: Int, out: mat::Matrix) {
     }
 }
 
-/// dL/dz = dL/da * da/dz, element-wise; returns grad_z with the same
-/// shape as `grad_a` and `z`.
+/// dL/dz = dL/da * da/dz, element-wise, over a typed `Activation`;
+/// returns grad_z with the same shape as `grad_a` and `z`.
 fn backprop_activation(grad_a: mat::Matrix, z: mat::Matrix,
-    name: String) -> mat::Matrix
+    act: Activation) -> mat::Matrix
 {
     let n = z.len();
     let out = mat::zeros(z.rows, z.cols);
@@ -97,49 +97,51 @@ fn backprop_activation(grad_a: mat::Matrix, z: mat::Matrix,
     while i < n {
         let ga = grad_a.get(i) or 0.0;
         let zv = z.get(i) or 0.0;
-        let dadz = activation_deriv(zv, name);
+        let dadz = activation_deriv(zv, act);
         out.set(i, ga * dadz) or discard;
         i = i + 1;
     }
     return out;
 }
 
-/// Scalar activation: sigmoid / relu / tanh / linear (anything else
-/// passes `v` through unchanged).
-fn activate_one(v: Float, name: String) -> Float {
-    if name == "sigmoid" {
-        return sigmoid(v);
+/// Scalar activation over a typed `Activation` (Linear passes `v`
+/// through unchanged).
+fn activate_one(v: Float, act: Activation) -> Float {
+    match act {
+        Activation::Sigmoid -> sigmoid(v),
+        Activation::Relu -> {
+            if v > 0.0 {
+                return v;
+            }
+            return 0.0;
+        },
+        Activation::Tanh -> std::math::tanh(v),
+        Activation::Linear -> v,
     }
-    if name == "relu" {
-        if v > 0.0 {
-            return v;
-        }
-        return 0.0;
-    }
-    if name == "tanh" {
-        return std::math::tanh(v);
-    }
-    return v;
 }
 
-/// Scalar activation derivative d(activate_one)/dz for sigmoid / relu /
-/// tanh / linear (anything else returns 1.0).
-fn activation_deriv(z: Float, name: String) -> Float {
-    if name == "sigmoid" {
-        let s = sigmoid(z);
-        return s * (1.0 - s);
-    }
-    if name == "relu" {
-        if z > 0.0 {
+/// Scalar activation derivative d(activate_one)/dz over a typed
+/// `Activation` (Linear returns 1.0).
+fn activation_deriv(z: Float, act: Activation) -> Float {
+    match act {
+        Activation::Sigmoid -> {
+            let s = sigmoid(z);
+            return s * (1.0 - s);
+        },
+        Activation::Relu -> {
+            if z > 0.0 {
+                return 1.0;
+            }
+            return 0.0;
+        },
+        Activation::Tanh -> {
+            let t = std::math::tanh(z);
+            return 1.0 - t * t;
+        },
+        Activation::Linear -> {
             return 1.0;
-        }
-        return 0.0;
+        },
     }
-    if name == "tanh" {
-        let t = std::math::tanh(z);
-        return 1.0 - t * t;
-    }
-    return 1.0;
 }
 
 /// Bridge Int -> Float via the std::math primitive.

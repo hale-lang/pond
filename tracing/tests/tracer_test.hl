@@ -72,6 +72,21 @@ fn row_count(buf: String) -> Int {
 }
 
 fn main() {
+    // ----- TraceErrKind wire surface -----
+    let err_default = trace::TraceError { };
+    std::test::assert(err_default.kind == trace::TraceErrKind::None,
+        "TraceError.kind defaults to None");
+    std::test::assert_eq_str(trace::TraceErrKind::name(trace::TraceErrKind::Non2xx),
+        "non2xx", "TraceErrKind wire name");
+    std::test::assert_eq_str(trace::TraceErrKind::name(trace::TraceErrKind::Io),
+        "io", "TraceErrKind Io wire name");
+    let parsed = trace::TraceErrKind::parse("io") or trace::TraceErrKind::None;
+    std::test::assert(parsed == trace::TraceErrKind::Io,
+        "TraceErrKind::parse(io)");
+    let bogus = trace::TraceErrKind::parse("nope") or trace::TraceErrKind::Io;
+    std::test::assert(bogus == trace::TraceErrKind::Io,
+        "unknown TraceErrKind name fails parse (or substitute taken)");
+
     // Subscriber first, publisher second (bus-ordering rule).
     let sink = CaptureSink { };
     let tr = trace::Tracer { service_name: "tracer-test" };

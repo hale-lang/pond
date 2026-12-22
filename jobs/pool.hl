@@ -51,8 +51,8 @@ locus Pool {
         /// The queue the workers consume (caller-owned locus ref).
         queue: Queue;
 
-        /// Worker fan-out count; 0 spawns nothing.
-        workers: Int = 4;
+        /// Worker fan-out count, 1..=256 (WorkerCount).
+        workers: WorkerCount = 4;
 
         /// The job handler — any locus satisfying JobHandler.
         handler: JobHandler;
@@ -76,7 +76,7 @@ locus Pool {
     // run() returns).
     birth() {
         let mut i = 0;
-        while i < self.workers {
+        while i < Int(self.workers) {
             Worker {
                 worker_id: i,
                 queue: self.queue,
@@ -115,6 +115,10 @@ locus Pool {
         restart(w);
     }
 }
+
+/// Worker fan-out count (`Pool.workers`): 1..=256 — a pool runs at least
+/// one worker and is capped so the fan-out stays bounded.
+type WorkerCount = Int { range: 1..=256; };
 
 // Worker — one child executing the dequeue → invoke → ack/fail
 // loop against the shared Queue.
@@ -164,7 +168,7 @@ locus Worker {
                     if r.ok {
                         self.queue.ack(j.id) or self.__note(err);
                     } else {
-                        let retry = j.attempt + 1 < j.max_attempts;
+                        let retry = j.attempt + 1 < Int(j.max_attempts);
                         self.queue.fail(j.id, retry) or self.__note(err);
                     }
                     self.jobs_done = self.jobs_done + 1;
@@ -184,11 +188,11 @@ locus Worker {
     // @unbounded: one error payload per failed dequeue, reclaimed with the handler frame.
     @unbounded
     fn __on_dequeue_err(e: JobError) -> Job {
-        if e.kind == "empty" {
+        if e.kind == JobErrKind::Empty {
             self.saw_empty = true;
         } else {
             println("[jobs::Worker ", to_string(self.worker_id),
-                "] dequeue error: ", e.kind, " — ", e.detail);
+                "] dequeue error: ", JobErrKind::name(e.kind), " — ", e.detail);
         }
         return Job { };
     }
@@ -198,6 +202,6 @@ locus Worker {
     // no automatic reclaim).
     fn __note(e: JobError) {
         println("[jobs::Worker ", to_string(self.worker_id),
-            "] ack/fail error: ", e.kind, " — ", e.detail);
+            "] ack/fail error: ", JobErrKind::name(e.kind), " — ", e.detail);
     }
 }

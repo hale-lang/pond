@@ -28,8 +28,8 @@ fn assert_finite(v: Float, msg: String) {
 fn main() {
     // ---- build a 2-2-1 sigmoid MLP with a fixed seed ----
     let model = nn::Model { name: "t", rng_state: 42 };
-    model.add_dense(2, 2, "sigmoid");
-    model.add_dense(2, 1, "sigmoid");
+    model.add_dense(2, 2, nn::Activation::Sigmoid);
+    model.add_dense(2, 1, nn::Activation::Sigmoid);
 
     std::test::assert_eq_int(model.layer_count, 2, "layer_count");
     std::test::assert_eq_str(model.meta_csv, "2,2,sigmoid;2,1,sigmoid", "meta_csv");
@@ -40,7 +40,8 @@ fn main() {
     let l0 = model.layer_at(0);
     std::test::assert_eq_int(l0.input_dim, 2, "l0 input_dim");
     std::test::assert_eq_int(l0.output_dim, 2, "l0 output_dim");
-    std::test::assert_eq_str(l0.activation, "sigmoid", "l0 activation");
+    std::test::assert_eq_str(nn::Activation::name(l0.activation), "sigmoid",
+        "l0 activation");
     std::test::assert_eq_int(l0.weights_offset, 0, "l0 weights_offset");
     std::test::assert_eq_int(l0.weights_count, 4, "l0 weights_count");
     std::test::assert_eq_int(l0.biases_offset, 4, "l0 biases_offset");
@@ -79,8 +80,8 @@ fn main() {
 
     // Same seed + same input is deterministic: rebuild and compare.
     let model_b = nn::Model { name: "t2", rng_state: 42 };
-    model_b.add_dense(2, 2, "sigmoid");
-    model_b.add_dense(2, 1, "sigmoid");
+    model_b.add_dense(2, 2, nn::Activation::Sigmoid);
+    model_b.add_dense(2, 1, nn::Activation::Sigmoid);
     let out_b = nn::forward(model_b, x) or mat::error_matrix();
     near_eq(out_b.get(0) or - 999.0, p, "same seed reproduces forward output");
 

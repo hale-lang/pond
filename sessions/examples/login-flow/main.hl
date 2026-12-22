@@ -140,33 +140,36 @@ locus LoginFlow {
     // err is EXPECTED. Records a pass when err.kind matches.
     fn expect_err(want_kind_label: String, e: sess::SessionError) -> sess::Session {
         // Map the friendly label to the actual kind we want.
-        let mut want = "tampered";
-        if want_kind_label == "expired" { want = "expired"; }
-        if want_kind_label == "missing" { want = "missing"; }
-        if want_kind_label == "missing-among-others" { want = "missing"; }
+        let mut want = sess::SessionErrKind::Tampered;
+        if want_kind_label == "expired" { want = sess::SessionErrKind::Expired; }
+        if want_kind_label == "missing" { want = sess::SessionErrKind::Missing; }
+        if want_kind_label == "missing-among-others" { want = sess::SessionErrKind::Missing; }
+        let got = sess::SessionErrKind::name(e.kind);
         if e.kind == want {
             self.passes = self.passes + 1;
-            println("  PASS expected-err ", want_kind_label, " -> ", e.kind);
+            println("  PASS expected-err ", want_kind_label, " -> ", got);
         } else {
             self.fails = self.fails + 1;
             println("  FAIL expected-err ", want_kind_label,
-                " -> wanted <", want, "> got <", e.kind, ">");
+                " -> wanted <", sess::SessionErrKind::name(want), "> got <", got, ">");
         }
         return sess::Session { id: "", data: "" };
     }
 
     // Error-check fn for the garbage-cookie store.read path: a
-    // bad cookie must fail "tampered" or "malformed". Either kind
+    // bad cookie must fail Tampered or Malformed. Either kind
     // is a pass; anything else (incl. a success that never lands
     // here) is a fail.
     fn expect_bad_cookie(e: sess::SessionError) -> sess::Session {
-        if e.kind == "tampered" || e.kind == "malformed" {
-            self.passes = self.passes + 1;
-            println("  PASS store read after bad cookie -> ", e.kind);
-        } else {
-            self.fails = self.fails + 1;
-            println("  FAIL store read after bad cookie -> ", e.kind);
-        }
+        let got = sess::SessionErrKind::name(e.kind);
+        if e.kind == sess::SessionErrKind::Tampered
+            || e.kind == sess::SessionErrKind::Malformed {
+                self.passes = self.passes + 1;
+                println("  PASS store read after bad cookie -> ", got);
+            } else {
+                self.fails = self.fails + 1;
+                println("  FAIL store read after bad cookie -> ", got);
+            }
         return sess::Session { id: "", data: "" };
     }
 
@@ -174,7 +177,7 @@ locus LoginFlow {
     // the fail counter.
     fn note_unexpected_err(e: sess::SessionError) -> sess::Session {
         self.fails = self.fails + 1;
-        println("  FAIL unexpected-err: ", e.kind);
+        println("  FAIL unexpected-err: ", sess::SessionErrKind::name(e.kind));
         return sess::Session { id: "", data: "" };
     }
 }

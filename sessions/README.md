@@ -20,7 +20,9 @@ The HMAC key is never a raw `Bytes` field: the signer names a source
 
 ```hale
 type Session       { id, data }                   // pure data
-type SessionError  { kind }                       // fallible payload
+@wire_case(snake)
+type SessionErrKind = enum { None, Missing, Malformed, Tampered, Expired };
+type SessionError  { kind: SessionErrKind }       // fallible payload
 
 @sealed locus SessionStore {
     params {
@@ -48,7 +50,8 @@ fn verify_cookie(signer: std::secret::Signer, cookie_header: String, now: Time)
 
 `SessionStore` is `@sealed`: its params (`signer`, `ttl`) are read only
 from inside its own methods. A default `Signer { }` is fail-closed —
-`read` fails `"tampered"` rather than verifying under an empty key.
+`read` fails `SessionErrKind::Tampered` rather than verifying under an
+empty key.
 
 ## Sealed signer (zero-reveal HMAC)
 
@@ -147,12 +150,14 @@ then checks the expiry stamp against `std::time::unix(now)`.
 
 ## Error shape
 
-`SessionError.kind` is one of:
+`SessionError.kind` is a `SessionErrKind` enum value (wire names
+snake_case — round-trip a logged tag with `sess::SessionErrKind::parse(s)`
+/ `sess::SessionErrKind::name(v)`):
 
-- `"missing"`   — no `session=` cookie in the request's `Cookie:` header.
-- `"malformed"` — present but not `<b64>.<b64>`, or empty after decode.
-- `"tampered"` — HMAC mismatch (signer.verify failed), or an unset signer.
-- `"expired"`  — payload's TTL deadline is in the past.
+- `SessionErrKind::Missing`   — no `session=` cookie in the request's `Cookie:` header.
+- `SessionErrKind::Malformed` — present but not `<b64>.<b64>`, or empty after decode.
+- `SessionErrKind::Tampered`  — HMAC mismatch (signer.verify failed), or an unset signer.
+- `SessionErrKind::Expired`   — payload's TTL deadline is in the past.
 
 Both the free fn `verify_cookie` and the `SessionStore.read`
 method return these via `fallible(SessionError)` (the read

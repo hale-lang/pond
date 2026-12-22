@@ -57,7 +57,7 @@ println("exit code = ", st.code);
 | `SpawnOpts`   | `cmd, args, cwd, env, stdin, timeout: Duration` |
 | `ExitStatus`  | `code, signaled, signal` |
 | `Output`      | `status, stdout, stderr` |
-| `SpawnError`  | `kind, detail, errno` (synthesized fallible payload) |
+| `SpawnError`  | `kind: SpawnErrKind, detail, errno` (synthesized fallible payload) |
 | `Process`     | locus — long-lived streaming child |
 | `StdoutLine`  | topic, `payload: String` |
 | `StderrLine`  | topic, `payload: String` |
@@ -65,16 +65,28 @@ println("exit code = ", st.code);
 
 ## Error shape
 
-`SpawnError.kind` is one of:
+`SpawnError.kind` is a `@wire_case(snake)` enum, `sub::SpawnErrKind` —
+an unknown tag cannot be constructed. Wire spelling round-trips through
+`sub::SpawnErrKind::parse(s)` / `sub::SpawnErrKind::name(v)`:
 
-- `"spawn_failed"` — fork/exec didn't take (maps upstream
-  IoError kinds "not_found" / "permission_denied" / "invalid").
-- `"io"` — pipe read/write failure on stdin/stdout/stderr.
-- `"timeout"` — reserved (`timeout` is a no-op today).
-- `"killed"` — reserved (signaled exits currently surface via
-  `ExitStatus.signaled`).
+- `SpawnFailed` (`"spawn_failed"`) — fork/exec didn't take (maps
+  upstream IoError kinds not_found / permission_denied / invalid).
+- `Io` (`"io"`) — pipe read/write failure on stdin/stdout/stderr.
+- `Timeout` (`"timeout"`) — reserved (`timeout` is a no-op today).
+- `Killed` (`"killed"`) — reserved (signaled exits currently surface
+  via `ExitStatus.signaled`).
+- `Unsupported` (`"unsupported"`) — pre-2026-05-17 tag, no longer
+  produced.
 
-`errno` carries the raw platform errno; `detail` is human-readable.
+`errno` carries the raw platform errno; `detail` is human-readable and
+preserves the upstream IoError kind verbatim.
+
+```hale
+fn report(e: sub::SpawnError) -> sub::Output {
+    println("spawn failed: ", sub::SpawnErrKind::name(e.kind), ": ", e.detail);
+    ...
+}
+```
 
 ## Contract deviations
 

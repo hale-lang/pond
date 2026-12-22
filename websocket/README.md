@@ -31,6 +31,29 @@ bus on the inbound path. Configuration surface mirrors
 headers, auto-reconnect, max retries, backoff, ping/pong cadences —
 but the driver is inverted: the consumer drives.
 
+## Strong types (2026-12-21 cut)
+
+No closed set on this surface is a bare `String`, no opcode is a magic
+`Int`, and no byte count or timestamp is a bare `Int`:
+
+| Name | Shape | Where it is used |
+|------|-------|------------------|
+| `WsMsgKind` | `@wire_case(snake)` enum `{ None, Text, Binary, Ping, Pong, Close }` | `WsMessage.kind`, `frag_kind` on both loci |
+| `WsOpcode` | `@wire_case(snake)` enum `{ None, Continuation, Text, Binary, Close, Ping, Pong, Unknown }` | `FrameHeader.opcode`, `WsLogEvent.op`, `emit_frame` / `emit_server_frame` |
+| `WsPhase` | `@wire_case(snake)` enum `{ None, Dial, Tls, Handshake, Recv, Send, Frame, Close, Error }` | `WsLogEvent.phase` |
+| `WsErrKind` | `@wire_case(snake)` enum `{ None, Io, Handshake, Framing, Close, Timeout, MaxRetries }` | `WsError.kind`, `UrlParts.error_kind` |
+| `ByteCount` | `quantity Int in B` (`unit B; unit KiB = 1024 B; unit MiB = 1048576 B;`) | `WsClient.recv_chunk` (4KiB), `WsServerConn.recv_chunk` (4KiB), `WsLogEvent.bytes` (0B) |
+| `Port` | `Int { range: 0..=65535; }` | `WsClient.port`, `UrlParts.port` (0 = not yet parsed) |
+| `Duration` | the stdlib duration | `WsClient.rx_kernel` / `rx_user` (0ns), `WsTransport.rx_kernel` / `rx_user` (0ns), all timers |
+
+The wire byte mapping for opcodes stays in one place: `ws::wire_opcode`
+(`WsOpcode` → RFC 6455 byte) and `ws::opcode_of` (byte → `WsOpcode`,
+reserved values → `WsOpcode::Unknown`). Enum wire spellings come from
+`<Enum>::parse(s)` / `<Enum>::name(v)` — a log line therefore reads
+`println("kind=", ws::WsErrKind::name(conn.last_error.kind))`, not a
+string compare. Byte counts cross a syscall boundary as an explicit
+quotient (`self.recv_chunk / 1B`), never as a unit-suffixed bare Int.
+
 ## Quick start
 
 ```hale
@@ -47,7 +70,7 @@ locus EchoTap {
             max_retries:    -1,
             ping_interval:  30s,
             pong_timeout:   10s,
-            recv_chunk:     4096,
+            recv_chunk:     4KiB,
         };
 
         if !conn.open() {
@@ -64,7 +87,7 @@ locus EchoTap {
                 println("got: ", conn.last_message.text);
                 seen = seen + 1;
             } else {
-                println("err: ", conn.last_error.kind,
+                println("err: ", ws::WsErrKind::name(conn.last_error.kind),
                         " ", conn.last_error.detail);
                 seen = 99;
             }
@@ -100,8 +123,9 @@ blocking I/O.
 
 | Member         | Shape                                                                |
 |----------------|----------------------------------------------------------------------|
-| `WsMessage`    | type — `{ kind, text, bytes }`                                       |
-| `WsError`      | type — `{ kind, detail }`                                            |
+| `WsMessage`    | type — `{ kind: WsMsgKind, text, bytes }`                            |
+| `WsError`      | type — `{ kind: WsErrKind, detail }`                                 |
+| `WsLogEvent`   | type — `{ phase: WsPhase, detail, bytes: ByteCount, op: WsOpcode }`  |
 | `WsClient`     | locus — see below                                                    |
 | `WsServerConn` | locus — server-side per-connection mirror (`server.hl`)              |
 | `WsLogger`     | interface — `NoopWsLogger` / `StderrWsLogger` sinks (`loggers.hl`)   |
@@ -119,7 +143,8 @@ locus WsClient {
         reconnect_max:     Duration = 30s;
         ping_interval:     Duration = 30s;
         pong_timeout:      Duration = 10s;
-        recv_chunk:        Int      = 4096;
+        recv_chunk:        ByteCount = 4KiB;   // 4KiB default
+        port:              Port      = 0;      // parsed from `url`
         // ... internal state (see client.hl)
     }
     contract {
@@ -129,6 +154,8 @@ locus WsClient {
         expose frames_received:  Int;
         expose frames_sent:      Int;
         expose reconnects:       Int;
+        expose rx_kernel:        Duration;   // kernel RX stamp (0ns when none)
+        expose rx_user:          Duration;   // user-space stamp (0ns when none)
     }
 
     fn open()                 -> Bool;
@@ -156,7 +183,7 @@ Generates a fresh `Sec-WebSocket-Key` (16 CSPRNG bytes via
 server's `Sec-WebSocket-Accept` (RFC 6455 § 4.1). The wait for
 the handshake response is bounded by `pong_timeout` — a server
 that accepts the socket but never completes the upgrade fails the
-connect with `last_error.kind = "timeout"`.
+connect with `last_error.kind == ws::WsErrKind::Timeout`.
 
 Returns true on success; false with `last_error` set on failure.
 
@@ -169,11 +196,11 @@ transparently:
 - peer pings → reply with pong, keep looping
 - peer pongs → ignore, keep looping
 - peer close → if `auto_reconnect`, reconnect + keep looping;
-  else return false with kind `"close"`
+  else return false with `last_error.kind == ws::WsErrKind::Close`
 - transient I/O drop → if `auto_reconnect`, reconnect + keep
-  looping; else return false with kind `"io"`
+  looping; else return false with `last_error.kind == ws::WsErrKind::Io`
 - peer silence → liveness deadlines (below); dead peer either
-  reconnects or returns false with kind `"timeout"`
+  reconnects or returns false with `last_error.kind == ws::WsErrKind::Timeout`
 
 Returns true with `self.last_message` set; false with
 `self.last_error` set on fatal error.
@@ -190,7 +217,7 @@ and the `-2` recv-timeout sentinel:
   `ping_interval`.
 - Silence past the second deadline ⇒ peer presumed dead: socket
   torn down, then reconnect (`auto_reconnect`) or `read_msg`
-  returns false with `last_error.kind = "timeout"`.
+  returns false with `last_error.kind == ws::WsErrKind::Timeout`.
 - Setting either to `0` disables that deadline (recv blocks
   indefinitely — the pre-2026-06-12 behavior).
 
@@ -205,8 +232,8 @@ error channel with `or raise` / `or discard` / `or handler(err)`.
 
 ### `close() -> () fallible(WsError)`
 
-Send an RFC 6455 close frame (opcode 0x8, best-effort) and tear
-down the socket. After `close()`, `connected` is false and
+Send an RFC 6455 close frame (`WsOpcode::Close`, wire byte 0x8,
+best-effort) and tear down the socket. After `close()`, `connected` is false and
 `read_msg` / `send_*` will fail unless `open()` is called again.
 
 ## URL parsing
@@ -269,8 +296,12 @@ frames, prints the echoes, and exits.
 
 ## Files
 
-- `types.hl` — `WsMessage`, `WsError`, `WsLogEvent`, `WsLogger`
+- `types.hl` — `WsMessage`, `WsError`, `WsLogEvent`, `WsLogger`, the
+  wire_case enums `WsMsgKind` / `WsOpcode` / `WsPhase` / `WsErrKind`,
+  and the `ByteCount` / `Port` strong types
 - `frame.hl` — RFC 6455 frame parse + emit + opcode mapping
+  (`wire_opcode` / `opcode_of` / `opcode_to_kind` / `kind_to_opcode`
+  over `WsOpcode` and `WsMsgKind`)
 - `handshake.hl` — HTTP/1.1 upgrade request/response (client) +
   upgrade parse / accept compute / 101 response (server)
 - `transport.hl` — `WsTransport`, the fd pair (plain TCP XOR TLS)

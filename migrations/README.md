@@ -47,16 +47,26 @@ rollback on failure. Both pond backends have transactional DDL, so
 a failed migration leaves the schema untouched — including on
 sqlite, whose v1 half-applied hazard this closes (FRICTION item 7).
 
-**Errors.** Every run verb is `fallible(MigrationError)` — kinds
-`bad_set`, `ensure_failed`, `dirty`, `lock_failed`, `not_found`,
-`irreversible`, `migration_failed`, `rollback_failed`,
-`force_failed` (vocabulary documented in `types.hl`). The set is
-validated up front (`bad_set` before any SQL runs).
+**Errors.** Every run verb is `fallible(MigrationError)` — `kind` is
+the closed `MigrationErrKind` `@wire_case(snake)` enum (`BadSet`,
+`EnsureFailed`, `Dirty`, `LockFailed`, `NotFound`, `Irreversible`,
+`MigrationFailed`, `RollbackFailed`, `ForceFailed`; wire spelling
+`bad_set`, … via `MigrationErrKind::parse` / `::name`). The set is
+validated up front (`BadSet` before any SQL runs).
+
+**Strong typing (hale 0.55.1).** `Migration.version` — and
+`MigrationError.version`, `current_version()`, `add()` / `add_rev()`,
+`goto()` and `force()` — carry the distinct `MigrationVersion` id
+type (`MigrationVersion(n)` to build, `Int(v)` to read back), so a
+plain `Int` cannot be passed where a version belongs. `Migrator`
+branches on `db::DbBackend` (`Postgres` / `Sqlite`) rather than
+comparing strings, and `db::DbErrKind` / `db::DbError` are the error
+vocabulary it bridges from.
 
 **Dirty state.** Normal failures roll back cleanly. Only a failure
 whose *rollback also fails* marks the tracking table dirty; every
-later run op then refuses with kind `dirty` until an operator
-reconciles the schema by hand and calls `force(v)` —
+later run op then refuses with `MigrationErrKind::Dirty` until an
+operator reconciles the schema by hand and calls `force(v)` —
 golang-migrate's dirty/force protocol, reachable only on that
 narrow path.
 
@@ -67,8 +77,8 @@ excludes other writers. `force()` takes no lock.
 
 **Down migrations are opt-in.** `add()` registers an irreversible
 migration; `add_rev()` supplies `down_sql`. Reverting across an
-irreversible migration fails `irreversible` *before running
-anything*. Forward-only remains the recommended operating stance
+irreversible migration fails `MigrationErrKind::Irreversible`
+*before running anything*. Forward-only remains the recommended operating stance
 against a live authority DB — reversal there is best expressed as
 a new forward migration; `down`/`goto` earn their keep in dev
 loops and staging.
@@ -79,8 +89,9 @@ loops and staging.
 // Build the set in a fn main() / lifecycle frame (see caveat below).
 let conn = sqlite::Db { path: "/var/lib/app/app.db" };   // caller owns lifecycle
 let s = migs::Migrations { };
-s.add(1, "create_posts", "CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");
-s.add_rev(2, "add_comments",
+s.add(migs::MigrationVersion(1), "create_posts",
+    "CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");
+s.add_rev(migs::MigrationVersion(2), "add_comments",
     "CREATE TABLE comments (id INTEGER PRIMARY KEY, post_id INTEGER, body TEXT)",
     "DROP TABLE comments");
 
@@ -111,7 +122,7 @@ else changes.
 
 | File | Role |
 |------|------|
-| `types.hl` | `Migration`, `MigrationError` (kind vocabulary) |
+| `types.hl` | `Migration` (`MigrationVersion` id), `MigrationErrKind` (closed `@wire_case(snake)` kind enum), `MigrationError` |
 | `migrate.hl` | `Migrations` (@form(vec) set) + `locus Migrator` |
 | `tests/migrator_test.hl` | pure-Hale FakeDriver tests — every verb + every error kind |
 | `examples/blog-schema/` | full verb walk against real sqlite |

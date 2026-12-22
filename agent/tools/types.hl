@@ -38,12 +38,27 @@ type ToolResult {
     is_error: Bool = false;
 }
 
+@wire_case(snake)
+/// Which kind of dispatch failure happened, so a caller can branch on
+/// the failure without parsing the detail string. Tool-internal
+/// failures instead ride back in the returned ToolResult with
+/// `is_error: true` — this kind is only for the registry itself
+/// refusing a call.
+type ToolErrKind = enum {
+    /// No registered Tool by that name.
+    UnknownTool,
+    /// The call carried an empty tool name.
+    EmptyName,
+    /// The registry's capacity is exhausted.
+    RegistryFull,
+    /// A failure this library does not model; carries the raw string.
+    Other(String) `json:",other"`
+};
+
 /// The single fallible(ToolError) payload for the dispatch surface.
-/// `kind` is "unknown_tool" (no registered Tool by that name),
-/// "empty_name" (call.name empty), or "registry_full" (capacity
-/// exhausted). Tool-internal failures instead ride back in the
-/// returned ToolResult with `is_error: true`.
+/// `kind` says which kind of failure this is — branch on it, not on
+/// `detail`.
 type ToolError {
-    kind: String = "";
+    kind: ToolErrKind = ToolErrKind::UnknownTool;
     detail: String = "";
 }

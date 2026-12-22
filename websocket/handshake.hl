@@ -58,7 +58,7 @@ fn parse_response(b: Bytes, expected_accept: String) -> Int fallible(WsError) {
     let head = s[0..12];
     if head != "HTTP/1.1 101" {
         fail WsError {
-            kind: "handshake",
+            kind: WsErrKind::Handshake,
             detail: "server did not return 101 Switching Protocols: " + s[0..end],
         };
     }
@@ -71,13 +71,13 @@ fn parse_response(b: Bytes, expected_accept: String) -> Int fallible(WsError) {
         let got = header_value(s, end, "sec-websocket-accept");
         if got == "" {
             fail WsError {
-                kind: "handshake",
+                kind: WsErrKind::Handshake,
                 detail: "server response lacks Sec-WebSocket-Accept",
             };
         }
         if got != expected_accept {
             fail WsError {
-                kind: "handshake",
+                kind: WsErrKind::Handshake,
                 detail: "Sec-WebSocket-Accept mismatch: " + got,
             };
         }

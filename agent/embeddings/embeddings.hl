@@ -73,11 +73,11 @@ locus Store {
     }
 
     /// Insert (id, vector, metadata). Fails with EmbError
-    /// { kind: "dim_mismatch" } when vector.len() != self.dim.
+    /// { kind: EmbErrKind::DimMismatch } when vector.len() != self.dim.
     fn add(id: String, vector: mat::Matrix, metadata: String) -> () fallible(EmbError) {
         let n = vector.len();
         if n != self.dim {
-            fail EmbError { kind: "dim_mismatch" };
+            fail EmbError { kind: EmbErrKind::DimMismatch };
         }
         self.ids.push(id);
         self.metas.push(metadata);
@@ -95,7 +95,7 @@ locus Store {
     /// query; an empty store returns an empty `Rows { csv: "" }`.
     fn search(query: mat::Matrix, k: Int) -> Rows fallible(EmbError) {
         if k <= 0 {
-            fail EmbError { kind: "bad_k" };
+            fail EmbError { kind: EmbErrKind::BadK };
         }
         let cnt = self.count();
         if cnt == 0 {
@@ -103,11 +103,11 @@ locus Store {
         }
         let qn = query.len();
         if qn != self.dim {
-            fail EmbError { kind: "dim_mismatch" };
+            fail EmbError { kind: EmbErrKind::DimMismatch };
         }
         let q_mag = vector_magnitude_from_matrix(query);
         if q_mag == 0.0 {
-            fail EmbError { kind: "zero_magnitude" };
+            fail EmbError { kind: EmbErrKind::ZeroMagnitude };
         }
         // Compute per-row scores into a parallel Float vec.
         // (Historical note: this loop was forced inline because
@@ -152,12 +152,12 @@ locus Store {
     }
 
     /// Remove the first row whose id equals `id`; fails with EmbError
-    /// { kind: "not_found" } when no row matches. Preserves the order
-    /// of the remaining rows.
+    /// { kind: EmbErrKind::NotFound } when no row matches. Preserves the
+    /// order of the remaining rows.
     fn remove(id: String) -> () fallible(EmbError) {
         let idx = self.find_id(id);
         if idx < 0 {
-            fail EmbError { kind: "not_found" };
+            fail EmbError { kind: EmbErrKind::NotFound };
         }
         self.remove_at(idx);
     }

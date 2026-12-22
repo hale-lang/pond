@@ -110,7 +110,8 @@ locus NatsClient {
         // moved to another URL never keeps the last one's; "" when the URL
         // names none, and `tls_options` holds as configured
         ca_current: String = "";
-        recv_chunk: Int = 65536;
+        /// Bytes per socket read (`64KiB`).
+        recv_chunk: ByteCount = 64KiB;
 
         io: NatsTransport = NatsTransport { };
         framer: NatsFramer = NatsFramer { };
@@ -123,13 +124,15 @@ locus NatsClient {
         connected: Bool = false;
         scheme: String = "";
         host: String = "";
-        port: Int = 4222;
+        /// The dialled TCP port (4222 by default, 1..=65535).
+        port: Port = 4222;
         next_sid: Int = 1;
         last_error: String = "";
         last: NatsMsg = NatsMsg { };
         // from the server's INFO
         server_id: String = "";
-        max_payload: Int = 1048576;
+        /// The server's `max_payload` ceiling (`1MiB` until INFO says).
+        max_payload: ByteCount = 1MiB;
         jetstream: Bool = false;
         tls_required: Bool = false;
     }
@@ -138,9 +141,11 @@ locus NatsClient {
     // @unbounded: once per failure, and a failure ends the operation
     // or the connection.
     @unbounded
-    fn note(kind: String, detail: String) { self.last_error = kind + ": " + detail; }
+    fn note(kind: NatsErrKind, detail: String) {
+        self.last_error = NatsErrKind::name(kind) + ": " + detail;
+    }
 
-    fn fail_with(kind: String, detail: String) -> NatsError {
+    fn fail_with(kind: NatsErrKind, detail: String) -> NatsError {
         self.note(kind, detail);
         return NatsError { kind: kind, detail: detail };
     }
@@ -158,10 +163,10 @@ locus NatsClient {
     fn parse_url() -> Bool {
         let u = self.url;
         let sep = std::str::index_of(u, "://");
-        if sep < 0 { self.note("url", "no scheme in " + u); return false; }
+        if sep < 0 { self.note(NatsErrKind::Url, "no scheme in " + u); return false; }
         self.scheme = u[0..sep];
         if self.scheme != "nats" && self.scheme != "tls" {
-            self.note("url", "scheme " + self.scheme + " (nats or tls)");
+            self.note(NatsErrKind::Url, "scheme " + self.scheme + " (nats or tls)");
             return false;
         }
         let mut rest = u[(sep + 3)..len(u)];
@@ -189,9 +194,10 @@ locus NatsClient {
         if pc < 0 { self.host = rest; self.port = 4222; }
         else {
             self.host = rest[0..pc];
-            self.port = std::str::parse_int(rest[(pc + 1)..len(rest)]) or 4222;
+            let p = std::str::parse_int(rest[(pc + 1)..len(rest)]) or 4222;
+            self.port = Port(p) or 4222;
         }
-        if len(self.host) == 0 { self.note("url", "no host in " + u); return false; }
+        if len(self.host) == 0 { self.note(NatsErrKind::Url, "no host in " + u); return false; }
         return true;
     }
 
@@ -199,7 +205,7 @@ locus NatsClient {
         if !self.io.is_open() { return false; }
         if self.io.write_all(b) < 0 {
             self.connected = false;
-            self.last_error = "io: the write failed";
+            self.note(NatsErrKind::Io, "the write failed");
             return false;
         }
         return true;
@@ -217,7 +223,10 @@ locus NatsClient {
 
     // Why the dial failed (`timeout`, `connection_refused`, …): -1.
     fn dial_failed(e: IoError) -> Int {
-        self.note("connect", "tcp to " + self.host + ":" + to_string(self.port) + ": " + e.kind);
+        self.note(
+            NatsErrKind::Connect,
+            "tcp to " + self.host + ":" + to_string(self.port) + ": " + e.kind,
+        );
         return -1;
     }
 
@@ -243,7 +252,7 @@ locus NatsClient {
         while !got_info && std::time::monotonic() < deadline {
             if !self.pull() { break; }
             while self.framer.next() {
-                if self.framer.frame.op == "INFO" {
+                if self.framer.frame.op == FrameOp::Info {
                     self.take_info(self.framer.frame.text);
                     got_info = true;
                 }
@@ -252,7 +261,7 @@ locus NatsClient {
         if !got_info {
             self.io.close();
             if len(self.last_error) == 0 {
-                self.last_error = "handshake: no INFO from the server";
+                self.note(NatsErrKind::Handshake, "no INFO from the server");
             }
             return false;
         }
@@ -267,7 +276,7 @@ locus NatsClient {
             };
             if t < 0 {
                 self.note(
-                    "handshake",
+                    NatsErrKind::Handshake,
                     "TLS with " + self.host + " failed"
                         + (if len(why) > 0 { ": " + why } else { "" }),
                 );
@@ -297,16 +306,18 @@ locus NatsClient {
             if !self.pull() { break; }
             while self.framer.next() {
                 let op = self.framer.frame.op;
-                if op == "PONG" { self.connected = true; return true; }
-                if op == "ERR" {
-                    self.note("server", self.framer.frame.text);
+                if op == FrameOp::Pong { self.connected = true; return true; }
+                if op == FrameOp::Err {
+                    self.note(NatsErrKind::Server, self.framer.frame.text);
                     self.io.close();
                     return false;
                 }
-                if op == "PING" { let p = self.write_str(pong_line()); }
+                if op == FrameOp::Ping { let p = self.write_str(pong_line()); }
             }
         }
-        if len(self.last_error) == 0 { self.last_error = "handshake: no PONG to the CONNECT"; }
+        if len(self.last_error) == 0 {
+            self.note(NatsErrKind::Handshake, "no PONG to the CONNECT");
+        }
         self.io.close();
         return false;
     }
@@ -314,7 +325,7 @@ locus NatsClient {
     fn take_info(json: String) {
         self.server_id = std::json::find_string_field(json, "server_id");
         let mp = std::json::find_int_field(json, "max_payload");
-        if mp > 0 { self.max_payload = mp; }
+        if mp > 0 { self.max_payload = mp * 1B; }
         self.jetstream = std::json::find_bool_field(json, "jetstream");
         self.tls_required = std::json::find_bool_field(json, "tls_required");
     }
@@ -323,14 +334,14 @@ locus NatsClient {
     // (a deadline firing is not that: it returns true with nothing new).
     fn pull() -> Bool {
         if !self.io.is_open() { return false; }
-        let got = self.io.recv_into(self.framer.rx, self.recv_chunk);
+        let got = self.io.recv_into(self.framer.rx, self.recv_chunk / 1B);
         if got > 0 || got == -2 { return true; }
         self.connected = false;
-        self.last_error = if got == 0 {
-            "closed: the server closed the connection"
+        if got == 0 {
+            self.note(NatsErrKind::Closed, "the server closed the connection");
         } else {
-            "io: the read failed"
-        };
+            self.note(NatsErrKind::Io, "the read failed");
+        }
         return false;
     }
 
@@ -343,11 +354,14 @@ locus NatsClient {
         let mut tries = 0;
         while tries < 2 {
             while self.framer.next() {
-                if self.framer.frame.op == "PING" { let p = self.write_str(pong_line()); continue; }
+                if self.framer.frame.op == FrameOp::Ping {
+                    let p = self.write_str(pong_line());
+                    continue;
+                }
                 return true;
             }
             if len(self.framer.error) > 0 {
-                self.note("protocol", self.framer.error);
+                self.note(NatsErrKind::Protocol, self.framer.error);
                 self.connected = false;
                 return false;
             }
@@ -373,12 +387,13 @@ locus NatsClient {
         headers: String,
         data: Bytes
     ) fallible(NatsError) {
-        if !self.connected { fail self.fail_with("closed", "not connected"); }
-        if len(headers) + len(data) > self.max_payload {
+        if !self.connected { fail self.fail_with(NatsErrKind::Closed, "not connected"); }
+        if (len(headers) + len(data)) * 1B > self.max_payload {
             fail self.fail_with(
-                "io",
+                NatsErrKind::Io,
                 "payload of " + to_string(len(headers) + len(data))
-                    + " bytes over the server's max_payload " + to_string(self.max_payload),
+                    + " bytes over the server's max_payload "
+                    + to_string(self.max_payload / 1B),
             );
         }
         let frame = if len(headers) > 0 {
@@ -386,40 +401,48 @@ locus NatsClient {
         } else {
             pub_frame(subject, reply, data)
         };
-        if !self.write(frame) { fail self.fail_with("io", "the write failed"); }
+        if !self.write(frame) { fail self.fail_with(NatsErrKind::Io, "the write failed"); }
     }
 
     fn sub_to(subject: String, queue: String) -> Int fallible(NatsError) {
-        if !self.connected { fail self.fail_with("closed", "not connected"); }
+        if !self.connected { fail self.fail_with(NatsErrKind::Closed, "not connected"); }
         let sid = self.next_sid;
         self.next_sid = self.next_sid + 1;
         if !self.write_str(sub_line(subject, queue, sid)) {
-            fail self.fail_with("io", "the write failed");
+            fail self.fail_with(NatsErrKind::Io, "the write failed");
         }
         return sid;
     }
 
     fn unsub(sid: Int) fallible(NatsError) {
-        if !self.connected { fail self.fail_with("closed", "not connected"); }
-        if !self.write_str(unsub_line(sid, 0)) { fail self.fail_with("io", "the write failed"); }
+        if !self.connected { fail self.fail_with(NatsErrKind::Closed, "not connected"); }
+        if !self.write_str(unsub_line(sid, 0)) {
+            fail self.fail_with(NatsErrKind::Io, "the write failed");
+        }
     }
 
     /// PING and wait for its PONG: everything written before it has
     /// reached the server and been processed, in order.
     fn flush() fallible(NatsError) {
-        if !self.write_str(ping_line()) { fail self.fail_with("io", "the write failed"); }
+        if !self.write_str(ping_line()) {
+            fail self.fail_with(NatsErrKind::Io, "the write failed");
+        }
         let deadline = std::time::monotonic() + self.timeout;
         while std::time::monotonic() < deadline {
             if !self.next_frame() {
-                if !self.connected { fail self.fail_with("closed", self.last_error); }
+                if !self.connected {
+                    fail self.fail_with(NatsErrKind::Closed, self.last_error);
+                }
                 continue;
             }
             let op = self.framer.frame.op;
-            if op == "PONG" { return; }
-            if op == "ERR" { fail self.fail_with("server", self.framer.frame.text); }
-            if op == "MSG" || op == "HMSG" { self.set_aside(); }
+            if op == FrameOp::Pong { return; }
+            if op == FrameOp::Err {
+                fail self.fail_with(NatsErrKind::Server, self.framer.frame.text);
+            }
+            if op == FrameOp::Msg || op == FrameOp::Hmsg { self.set_aside(); }
         }
-        fail self.fail_with("timeout", "no PONG within the timeout");
+        fail self.fail_with(NatsErrKind::Timeout, "no PONG within the timeout");
     }
 
     fn as_msg(f: NatsFrame) -> NatsMsg {
@@ -427,7 +450,7 @@ locus NatsClient {
             subject: f.subject,
             sid: f.sid,
             reply: f.reply,
-            headers: if f.op == "HMSG" { f.headers } else { "" },
+            headers: if f.op == FrameOp::Hmsg { f.headers } else { "" },
             data: f.data,
         };
     }
@@ -450,7 +473,7 @@ locus NatsClient {
         self.stash.push(f.subject, f.data);
         self.stash_meta.push(
             f.reply,
-            std::bytes::from_string(if f.op == "HMSG" { f.headers } else { "" }),
+            std::bytes::from_string(if f.op == FrameOp::Hmsg { f.headers } else { "" }),
         );
         self.stash_sids.push(f.sid);
     }
@@ -485,18 +508,18 @@ locus NatsClient {
                 continue;
             }
             let op = self.framer.frame.op;
-            if op == "MSG" || op == "HMSG" {
+            if op == FrameOp::Msg || op == FrameOp::Hmsg {
                 let f = self.framer.frame;
                 self.keep_last(
                     f.subject,
                     f.sid,
                     f.reply,
-                    if op == "HMSG" { f.headers } else { "" },
+                    if op == FrameOp::Hmsg { f.headers } else { "" },
                     f.data,
                 );
                 return true;
             }
-            if op == "ERR" { self.note("server", self.framer.frame.text); }
+            if op == FrameOp::Err { self.note(NatsErrKind::Server, self.framer.frame.text); }
         }
         return false;
     }
@@ -517,27 +540,34 @@ locus NatsClient {
     ) -> NatsMsg fallible(NatsError) {
         let inbox = new_inbox_under(self.inbox_prefix);
         let sid = self.sub_to(inbox, "") or raise;
-        if !self.write_str(unsub_line(sid, 1)) { fail self.fail_with("io", "the write failed"); }
+        if !self.write_str(unsub_line(sid, 1)) {
+            fail self.fail_with(NatsErrKind::Io, "the write failed");
+        }
         self.pub_headers(subject, inbox, headers, data) or raise;
         self.io.set_recv_deadline(wait);
         let deadline = std::time::monotonic() + wait;
         while std::time::monotonic() < deadline {
             if !self.next_frame() {
-                if !self.connected { fail self.fail_with("closed", self.last_error); }
+                if !self.connected {
+                    fail self.fail_with(NatsErrKind::Closed, self.last_error);
+                }
                 continue;
             }
             let f = self.framer.frame;
-            if (f.op == "MSG" || f.op == "HMSG") && f.sid == sid {
-                let status = if f.op == "HMSG" { header_status(f.headers) } else { "" };
+            if (f.op == FrameOp::Msg || f.op == FrameOp::Hmsg) && f.sid == sid {
+                let status = if f.op == FrameOp::Hmsg { header_status(f.headers) } else { "" };
                 if std::str::starts_with(status, "503") {
-                    fail self.fail_with("no_responders", "nothing answers " + subject);
+                    fail self.fail_with(NatsErrKind::NoResponders, "nothing answers " + subject);
                 }
                 return self.as_msg(f);
             }
-            if f.op == "MSG" || f.op == "HMSG" { self.set_aside(); }
-            if f.op == "ERR" { fail self.fail_with("server", f.text); }
+            if f.op == FrameOp::Msg || f.op == FrameOp::Hmsg { self.set_aside(); }
+            if f.op == FrameOp::Err { fail self.fail_with(NatsErrKind::Server, f.text); }
         }
-        fail self.fail_with("timeout", "no reply from " + subject + " within the wait");
+        fail self.fail_with(
+            NatsErrKind::Timeout,
+            "no reply from " + subject + " within the wait",
+        );
     }
 
     fn close() {

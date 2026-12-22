@@ -21,12 +21,12 @@ locus Counter {
     }
 
     fn update(e: tui::Event, s: tui::Screen) -> Bool {
-        if e.kind == "key" {
+        if e.kind == tui::EventKind::Key {
             if e.key == "char" && e.ch == 113 { return true; } // q
             if e.key == "char" && e.ch == 99 && e.ctrl { return true; } // ^C
             if e.key == "up" { self.n = self.n + 10; }
         }
-        if e.kind == "tick" {
+        if e.kind == tui::EventKind::Tick {
             self.n = self.n + 1;
         }
         return false;

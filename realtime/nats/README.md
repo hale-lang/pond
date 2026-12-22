@@ -15,6 +15,31 @@ A NATS client — core protocol and JetStream — and a `std::bus`
 adapter built on it, so a program's topics can travel over a NATS
 server. Suggested alias `nats`.
 
+## Strong types (hale 0.55.1 strong-typing pass)
+
+No closed set, unit-suffixed Int or bare epoch Int remains on this
+surface:
+
+| type | shape | where |
+|---|---|---|
+| `FrameOp` | `@wire_case(snake)` enum `{ None, Msg, Hmsg, Info, Ping, Pong, Ok, Err }` | `NatsFrame.op` |
+| `NatsErrKind` | `@wire_case(snake)` enum `{ None, Url, Connect, Handshake, Closed, Io, Timeout, Server, Protocol, Jetstream, NoMessages, NoResponders, Header }` | `NatsError.kind`, `fail_with`, `note` |
+| `Retention` | `@wire_case(snake)` enum `{ Limits, Interest, WorkQueue }` | `StreamSpec.retention` (`WorkQueue` is `"workqueue"` on the API, via `retention_api`) |
+| `Storage` | `@wire_case(snake)` enum `{ File, Memory }` | `StreamSpec.storage` |
+| `Discard` | `@wire_case(snake)` enum `{ Old, New }` | `StreamSpec.discard` |
+| `DeliverPolicy` | `@wire_case(snake)` enum `{ All, Last, New, ByStartSequence, ByStartTime, LastPerSubject }` | `ConsumerSpec.deliver` |
+| `PulledKind` | `@wire_case(snake)` enum `{ None, Msg, NoMessages, Expired, Conflict, Gone, Heartbeat, Stale, Status }` | `JsPulled.kind` |
+| `ByteCount` | `quantity Int in B` (`unit B; unit KiB = 1024 B; unit MiB = 1024 KiB;`) | `NatsClient.max_payload` (1MiB), `recv_chunk` (64KiB), `StreamSpec.max_bytes` (0B), `StreamInfo.bytes` (0B) |
+| `Port` | `Int { range: 1..=65535; }` | `NatsClient.port` (4222) |
+| `Duration` | native | `NatsFake.oldest_unacked`; `ack_window`, `run_for`, `reconnect_max`, `latest_confirm`, `latest_backoff_max`, `max_age`, `duplicate_window`, `ack_wait` |
+| `Time` | `std::time::Time` | `JsMeta.timestamp`, `StreamInfo.created` / `first_time` / `last_time`, `ConsumerInfo.last_active`, `StoredMsg.time` |
+
+The `@wire_case(snake)` enums carry `parse(s)` / `name(v)` / `variants` /
+`index`, so `NatsErrKind::parse(s)` round-trips and an unknown value
+cannot be constructed. Divides at the wire boundary are explicit:
+`self.recv_chunk / 1B` for `recv_into`, `spec.max_bytes / 1B` for the
+JSON `max_bytes` field, `len(x) * 1B` on the way in.
+
 ```hale
 import "vendor/pond/realtime/nats" as nats;
 ```
@@ -143,7 +168,7 @@ nats: nats::NatsConn = nats::NatsConn {
     url: "nats://127.0.0.1:4222",
     jetstream: true,                        // outbound acked by the stream
     stream: "ORDERS",                       // the stream must exist (js_stream_create)
-    consumer: nats::ConsumerSpec { durable: "app", deliver: "all" }
+    consumer: nats::ConsumerSpec { durable: "app", deliver: nats::DeliverPolicy::All }
 };
 ```
 
@@ -152,11 +177,12 @@ re-attaches) that durable pull consumer and pulls from it, `pull_batch`
 at a time. It dispatches each message and then acks it. `deliver` is
 where a new durable starts:
 
-- `"all"`;
-- `"new"`;
-- `"last"`;
-- `"by_start_sequence"` with `start_seq`;
-- `"by_start_time"` with `start_time` (RFC 3339).
+- `nats::DeliverPolicy::All`;
+- `nats::DeliverPolicy::New`;
+- `nats::DeliverPolicy::Last`;
+- `nats::DeliverPolicy::ByStartSequence` with `start_seq`;
+- `nats::DeliverPolicy::ByStartTime` with `start_time` (RFC 3339);
+- `nats::DeliverPolicy::LastPerSubject`.
 
 A durable keeps its place across restarts. The program's own publishes
 come back through the stream too; `echo: false` does not apply to what
@@ -263,7 +289,7 @@ let sid = c.sub_to("orders.>", "") or raise;
 c.pub_msg("orders.new", "", payload) or raise;
 c.flush() or raise;                          // PING/PONG: the server has it all
 if c.read_msg(2s) { ... c.last.subject, c.last.data ... }
-let reply = c.request("svc.echo", payload, 2s) or raise;   // kind "no_responders" if nobody answers
+let reply = c.request("svc.echo", payload, 2s) or raise;   // err.kind == nats::NatsErrKind::NoResponders if nobody answers
 c.pub_headers("orders.new", "", nats::msg_id_headers("o-17"), payload) or raise;   // HPUB
 c.close();
 ```
@@ -316,7 +342,8 @@ c.close();
   (PubAcks and pulls).
 - **Frames.** `next_frame()` returns one frame into `framer.frame`,
   answering server PINGs itself. `last_error` says why the last
-  operation failed; every `NatsError` has a stable `kind`.
+  operation failed; every `NatsError.kind` is a closed
+  `nats::NatsErrKind` variant (never a string to parse).
 
 `NatsFramer` (`proto.hl`) is the framing state machine by itself:
 bytes in, whole frames out, with a partial frame kept until the rest
@@ -329,23 +356,26 @@ Free fns over a client you own:
 ```hale
 let spec = nats::StreamSpec {
     name: "WORK", subjects: "work.>",
-    retention: "workqueue",           // gone once acked; consumers may not overlap
-    max_age: 10m,                     // no message older than 10 min
-    max_msgs_per_subject: 1024, discard: "new", discard_new_per_subject: true,   // a full subject refuses
-    duplicate_window: 2m,             // a Nats-Msg-Id is remembered 2 min
-    allow_msg_ttl: true,              // a publish may set its own Nats-TTL (nats-server 2.11)
+    retention: nats::Retention::WorkQueue,   // gone once acked; consumers may not overlap
+    max_age: 10m,                            // no message older than 10 min
+    max_msgs_per_subject: 1024, discard: nats::Discard::New, discard_new_per_subject: true,   // a full subject refuses
+    duplicate_window: 2m,                    // a Nats-Msg-Id is remembered 2 min
+    allow_msg_ttl: true,                     // a publish may set its own Nats-TTL (nats-server 2.11)
 };
 nats::js_stream_create_with(c, spec) or nats::js_stream_update(c, spec);   // create, or bring it up to date
 nats::js_consumer_create(c, "WORK", nats::ConsumerSpec { durable: "w_a", filter: "work.a", max_deliver: 5 }) or raise;
 ```
 
 `StreamSpec` leaves out of the request what is at its default, for the
-server to fill in: `retention` "limits", `storage` "file", every limit
-0ns (none), `discard` "old", `duplicate_window` 0s (the server's 2
-minutes). A full subject with `discard: "new"` and
-`discard_new_per_subject` refuses the publish (kind `jetstream`, "maximum
-messages per subject exceeded"); without `discard_new_per_subject` the
-per-subject limit drops the subject's oldest instead.
+server to fill in: `retention` `Retention::Limits`, `storage`
+`Storage::File`, every limit 0ns (none), `discard` `Discard::Old`,
+`duplicate_window` 0s (the server's 2 minutes). A full subject with
+`discard: nats::Discard::New` and `discard_new_per_subject` refuses the
+publish (`NatsErrKind::Jetstream`, "maximum messages per subject
+exceeded"); without `discard_new_per_subject` the per-subject limit
+drops the subject's oldest instead. `ConsumerSpec.deliver` is a
+`nats::DeliverPolicy` (`All`, `Last`, `New`, `ByStartSequence`,
+`ByStartTime`, `LastPerSubject`).
 
 | Call | What it does |
 |---|---|
@@ -355,27 +385,27 @@ per-subject limit drops the subject's oldest instead.
 | `js_stream_update(c, spec: StreamSpec)` | give an existing stream `spec`'s settings, all of them (one left at its default goes back to it); its messages stay |
 | `js_consumer_create(c, stream, spec: ConsumerSpec)` | a durable pull consumer, explicit acks, `deliver` as above, optional `filter`, `ack_wait` (a `Duration`), `max_ack_pending` and `max_deliver` (again unchanged: re-attaches, keeping its place) |
 | `js_consumer_delete(c, stream, consumer)` | delete a durable, and its place in the stream; the messages stay |
-| `js_publish(c, subject, data) -> PubAck` | publish and wait for the stream to store it (`kind: "jetstream"` if no stream takes the subject) |
+| `js_publish(c, subject, data) -> PubAck` | publish and wait for the stream to store it (`NatsErrKind::Jetstream` if no stream takes the subject) |
 | `js_publish_id(c, subject, id, data) -> PubAck` | the same, with a `Nats-Msg-Id` header: inside the stream's duplicate window a second publish of `id` is not stored again (`duplicate: true`, the first one's `seq`) |
 | `js_publish_headers(c, subject, headers, data) -> PubAck` | the same, with any header block (`with_header`): `Nats-Msg-Id`, `Nats-TTL` (the message's own age, `"30s"`, on a stream with `allow_msg_ttl`), `Nats-Expected-*`, your own |
-| `with_header(block, name, value) -> String` | `block` ("" to start one) with one more header; kind `header` for a name that is not a token or a value with a line break |
-| `js_stream_info(c, name) -> StreamInfo` | `created_ns` (when the stream was created, ns since the epoch: a stream deleted and created again under the same name has a later one), `messages`, `bytes`, `first_seq`, `last_seq`, `first_ns`, `last_ns` (stored at, ns since the epoch, 0 never), `subjects`, `deleted`, `consumers` |
-| `js_consumer_info(c, stream, consumer) -> ConsumerInfo` | `num_pending`, `num_ack_pending`, `num_waiting` (pulls open), `num_redelivered`, `delivered_consumer_seq`/`_stream_seq`, `ack_floor_consumer_seq`/`_stream_seq`, `last_active_ns` |
-| `js_stream_msg_get(c, stream, seq) -> StoredMsg` | a stored message, read without a consumer: `subject`, `seq`, `headers`, `data`, `time_ns` (kind `no_messages` if the stream does not hold it) |
+| `with_header(block, name, value) -> String` | `block` ("" to start one) with one more header; `NatsErrKind::Header` for a name that is not a token or a value with a line break |
+| `js_stream_info(c, name) -> StreamInfo` | `created` (`Time`, a stream deleted and created again under the same name has a later one), `messages`, `bytes` (`ByteCount`), `first_seq`, `last_seq`, `first_time`, `last_time` (`Time`, the zero `Time` when it never held one), `subjects`, `deleted`, `consumers` |
+| `js_consumer_info(c, stream, consumer) -> ConsumerInfo` | `num_pending`, `num_ack_pending`, `num_waiting` (pulls open), `num_redelivered`, `delivered_consumer_seq`/`_stream_seq`, `ack_floor_consumer_seq`/`_stream_seq`, `last_active` (`Time`) |
+| `js_stream_msg_get(c, stream, seq) -> StoredMsg` | a stored message, read without a consumer: `subject`, `seq`, `headers`, `data`, `time` (`Time`) (`NatsErrKind::NoMessages` if the stream does not hold it) |
 | `js_stream_msg_next(c, stream, subject, seq) -> StoredMsg` | the first on `subject` (wildcards allowed) at or after `seq`; `seq` 0 is the oldest |
-| `js_stream_msg_delete(c, stream, seq)` | remove one at once (kind `jetstream`, code 10043 if it is already gone, 10057 past the stream's end) |
+| `js_stream_msg_delete(c, stream, seq)` | remove one at once (`NatsErrKind::Jetstream`, code 10043 if it is already gone, 10057 past the stream's end) |
 
-A refusal from the JetStream API fails with kind `jetstream` and the
-API's `err_code` in `NatsError.code`: 10077 is a publish to a subject at
-its `max_msgs_per_subject` on a stream that discards new, 10059 no such
-stream, 10014 no such consumer, 10037 no such message for
-`js_stream_msg_get`/`_next` (kind `no_messages`). These were observed
-on nats-server 2.11.17.
-| `js_next(c, stream, consumer, wait: Duration) -> NatsMsg` | the next message, or `kind: "no_messages"` |
+A refusal from the JetStream API fails with `NatsErrKind::Jetstream` and
+the API's `err_code` in `NatsError.code`: 10077 is a publish to a
+subject at its `max_msgs_per_subject` on a stream that discards new,
+10059 no such stream, 10014 no such consumer, 10037 no such message for
+`js_stream_msg_get`/`_next` (`NatsErrKind::NoMessages`). These were
+observed on nats-server 2.11.17.
+| `js_next(c, stream, consumer, wait: Duration) -> NatsMsg` | the next message, or `NatsErrKind::NoMessages` |
 | `js_ack(c, msg)` | acknowledge it; unacknowledged, it comes again after the ack wait |
 | `js_nak(c, msg, delay: Duration)` | hand it back: delivered again after `delay` (`0ms`: at once) |
 | `js_term(c, msg)` | give up on it: never delivered again |
-| `js_meta(msg.reply) -> JsMeta` | the delivery metadata in its reply subject: stream, consumer, `delivered` count, stream and consumer sequence, `timestamp_ns`, `pending`, `domain` (kind `jetstream` if it is not a `$JS.ACK` subject) |
+| `js_meta(msg.reply) -> JsMeta` | the delivery metadata in its reply subject: stream, consumer, `delivered` count, stream and consumer sequence, `timestamp` (`Time`), `pending`, `domain` (`NatsErrKind::Jetstream` if it is not a `$JS.ACK` subject) |
 | `header_value(headers, name)` | one header's value from a header block, any case ("" when absent) |
 
 ### Pulling without blocking
@@ -398,7 +428,7 @@ while running {
     if !c.read_msg(250ms) { continue; }
     if pa.owns(c.last) {
         let got = pa.take(c.last);
-        if got.kind == "msg" {
+        if got.kind == nats::PulledKind::Msg {
             let meta = nats::js_meta(got.msg.reply) or raise;       // delivered, sequences, timestamp
             ... nats::js_ack(c, got.msg) or raise;                  // or js_nak(c, got.msg, 2s) / js_term
         }
@@ -410,17 +440,18 @@ while running {
   time (or call `open(c)` first), publishes
   `$JS.API.CONSUMER.MSG.NEXT.<stream>.<consumer>` with its reply on
   `<inbox>.<n>`, the n-th pull's own subject, and returns.
-- `take(m)` gives a `JsPulled`. Its `kind` is `"msg"` (in `msg`), or the
-  status that ended the pull: `"no_messages"` (404, a `no_wait` pull on
-  an empty consumer), `"expired"` (408, `expires` passed), `"conflict"`
-  (409, the server ended it: `status` says why, e.g. "409 Consumer
-  Deleted", "409 Exceeded MaxWaiting"), `"gone"` (503, no such consumer
-  or stream; counted in `refused`), `"status"` (anything else). It can
-  also be `"heartbeat"` (100), which does not end the pull, or `"stale"`,
-  a status for an earlier pull than the current one. `pending` is the
-  status's `Nats-Pending-Messages` (on a 408 or 409): how many of the
-  pull's batch it did not fill, not the consumer's backlog
-  (`js_consumer_info`), else -1.
+- `take(m)` gives a `JsPulled`. Its `kind` is a closed
+  `nats::PulledKind` variant: `Msg` (in `msg`), or the status that ended
+  the pull: `NoMessages` (404, a `no_wait` pull on an empty consumer),
+  `Expired` (408, `expires` passed), `Conflict` (409, the server ended
+  it: `status` says why, e.g. "409 Consumer Deleted", "409 Exceeded
+  MaxWaiting"), `Gone` (503, no such consumer or stream; counted in
+  `refused`), `Status` (anything else). It can also be `Heartbeat`
+  (100), which does not end the pull, or `Stale`, a status for an
+  earlier pull than the current one. `pending` is the status's
+  `Nats-Pending-Messages` (on a 408 or 409): how many of the pull's
+  batch it did not fill, not the consumer's backlog (`js_consumer_info`),
+  else -1.
 - `wants_pull()` is true when no pull is open: its batch came, a status
   ended it, or it is 2 s past its expiry with no word from the server.
 - The inbox sits under the client's `inbox_prefix`. A `request` on the
@@ -491,7 +522,7 @@ NATS_URL=nats://127.0.0.1:4222 hale test realtime/nats/
 | `consumer_gone_live_test` | the durable deleted under a live connection: pulls refused and counted in `pull_refused`, the durable created again, the next message delivered, the count back to 0 |
 | `js_pull_live_test` | two `JsPuller`s on one connection and one read loop: a 404 at once for `no_wait` on an empty consumer, a batch of two filled, a waiting pull ending in a 408, a request made while both pulls are open, delivery metadata, a `no_wait` batch larger than what is there, a NAK with a delay not redelivered before it and redelivered after (`delivered` 2), a plain NAK, a TERM never redelivered, a 409 when the consumer is deleted under an open pull, a 503 for a consumer that does not exist, a stale status |
 | `publisher_live_test` | `NatsPublisher`: each message stored once under its prefix, a publish no stream takes said on `std::log`; with no server, `url` "" publishes nothing |
-| `js_state_live_test` | `created_ns` within the minute, to the nanosecond, the same while the stream lives and later once it is deleted and created again; `with_header` and its refusals; through `js_publish_headers`, a `Nats-Msg-Id` kept once and a `Nats-TTL` message gone on its own; stream info empty and with three messages (counts, sequences, times); a stored message by sequence with its headers and time, the oldest on a subject, the first from a sequence on a wildcard, a missing one as `no_messages`; the err_codes 10077, 10059 and 10014; consumer info before and after pulls (pending, ack pending, waiting, delivered, ack floor, last active); a message deleted from the stream (nats-server 2.11) |
+| `js_state_live_test` | `created` within the minute, to the nanosecond, the same while the stream lives and later once it is deleted and created again; `with_header` and its refusals (`NatsErrKind::Header`); through `js_publish_headers`, a `Nats-Msg-Id` kept once and a `Nats-TTL` message gone on its own; stream info empty and with three messages (counts, sequences, times); a stored message by sequence with its headers and time, the oldest on a subject, the first from a sequence on a wildcard, a missing one as `NatsErrKind::NoMessages`; the err_codes 10077, 10059 and 10014; consumer info before and after pulls (pending, ack pending, waiting, delivered, ack floor, last active); a message deleted from the stream (nats-server 2.11) |
 | `adapter_live_test` | the bus both ways under a `subject_prefix`: 50 messages out through the adapter, back in through a relay, whole and in order |
 | `adapter_js_live_test` | JetStream mode: each message stored once and delivered back through the durable consumer |
 | `adapter_audit_live_test` | a publish no stream takes collapses the conn to its owner, naming the message and the reason |

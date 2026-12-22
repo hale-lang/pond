@@ -74,10 +74,10 @@ fn stddev(xs: mat::Matrix) -> Float {
 fn quantile(xs: mat::Matrix, q: Float) -> Float fallible(StatsError) {
     let n = xs.len();
     if n == 0 {
-        fail StatsError { kind: "empty" };
+        fail StatsError { kind: StatsErrKind::Empty };
     }
     if q < 0.0 || q > 1.0 {
-        fail StatsError { kind: "out_of_range" };
+        fail StatsError { kind: StatsErrKind::OutOfRange };
     }
     // Copy into a 1xN scratch and sort in-place.
     // `mat::zeros` is a free fn post-m90 (locus methods may not

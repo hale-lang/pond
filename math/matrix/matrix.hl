@@ -25,9 +25,17 @@
 // methods substitute sentinels (`0.0` on read OOB, silent no-op
 // on write OOB) so they stay infallible.
 
-/// Matrix shape / empty-input failure: `kind` is "shape_mismatch" or "empty".
+@wire_case(snake)
+/// Matrix failure vocabulary carried by `MatrixError.kind`. Wire
+/// spelling is snake_case (`MatrixErrKind::parse(s)` /
+/// `MatrixErrKind::name(v)`), so an unknown tag cannot be constructed.
+/// ShapeMismatch: operands' shapes don't compose | Empty: zero-element
+/// operand.
+type MatrixErrKind = enum { ShapeMismatch, Empty };
+
+/// Matrix shape / empty-input failure; `kind` is a `MatrixErrKind`.
 type MatrixError {
-    kind: String;
+    kind: MatrixErrKind;
 }
 
 /// Dense row-major Float matrix with fixed `rows` x `cols` shape.
@@ -106,42 +114,42 @@ fn set_at_checked(m: Matrix, r: Int, c: Int, v: Float) -> Float fallible(IndexEr
 // decide whether to short-circuit to an error sentinel.
 
 /// Check that `a_cols == b_rows` for matmul; fails MatrixError
-/// "shape_mismatch" otherwise.
+/// ShapeMismatch otherwise.
 fn check_matmul_shapes(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int)
     -> Int fallible(MatrixError)
 {
     if a_cols != b_rows {
-        fail MatrixError { kind: "shape_mismatch" };
+        fail MatrixError { kind: MatrixErrKind::ShapeMismatch };
     }
     return 0;
 }
 
 /// Check that two matrices share rows and cols; fails MatrixError
-/// "shape_mismatch" otherwise.
+/// ShapeMismatch otherwise.
 fn check_same_shape(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int)
     -> Int fallible(MatrixError)
 {
     if a_rows != b_rows {
-        fail MatrixError { kind: "shape_mismatch" };
+        fail MatrixError { kind: MatrixErrKind::ShapeMismatch };
     }
     if a_cols != b_cols {
-        fail MatrixError { kind: "shape_mismatch" };
+        fail MatrixError { kind: MatrixErrKind::ShapeMismatch };
     }
     return 0;
 }
 
 /// Check element counts match for a flattened dot product and are
-/// non-zero; fails MatrixError "shape_mismatch" / "empty".
+/// non-zero; fails MatrixError ShapeMismatch / Empty.
 fn check_dot_shapes(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int)
     -> Int fallible(MatrixError)
 {
     let na = a_rows * a_cols;
     let nb = b_rows * b_cols;
     if na != nb {
-        fail MatrixError { kind: "shape_mismatch" };
+        fail MatrixError { kind: MatrixErrKind::ShapeMismatch };
     }
     if na == 0 {
-        fail MatrixError { kind: "empty" };
+        fail MatrixError { kind: MatrixErrKind::Empty };
     }
     return na;
 }

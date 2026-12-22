@@ -45,10 +45,10 @@
 // birth-time open failure as a Status), and `close()` is a no-op.
 //
 // Transactions: BEGIN/COMMIT/ROLLBACK ride sqlite's SQL surface;
-// `tx_status()` reports the adapter-tracked state ("idle" |
-// "in_tx" | "aborted"). v0 tracking is optimistic — a failed
+// `tx_status()` reports the adapter-tracked db::TxnState (Idle |
+// InTx | Aborted). v0 tracking is optimistic — a failed
 // statement inside a transaction does not flip the state to
-// "aborted" (sqlite, unlike postgres, keeps the txn usable after
+// Aborted (sqlite, unlike postgres, keeps the txn usable after
 // most statement errors).
 
 import "../db" as db;
@@ -62,11 +62,11 @@ locus Driver {
 
         // --- private state ---
 
-        /// Transaction status tracked by the adapter ("idle" | "in_tx" |
-        /// "aborted").
-        txs: String = "idle"; // "idle" | "in_tx" | "aborted"
+        /// Transaction status tracked by the adapter (db::TxnState:
+        /// Idle | InTx | Aborted).
+        txs: db::TxnState = db::TxnState::Idle;
         /// DbError stash (first error wins; see header).
-        err_kind: String = ""; // DbError stash (see header)
+        err_kind: SqliteErrKind = SqliteErrKind::None;
         /// Detail of the stashed DbError.
         err_detail: String = "";
         /// Raw sqlite code of the stashed DbError.
@@ -77,18 +77,18 @@ locus Driver {
 
     // ---- db::DbDriver surface ----
 
-    /// db::DbDriver backend name ("sqlite").
-    fn backend() -> String {
-        return "sqlite";
+    /// db::DbDriver backend identity — always db::DbBackend::Sqlite.
+    fn backend() -> db::DbBackend {
+        return db::DbBackend::Sqlite;
     }
 
     /// open — connectivity check. The real open happened at the
     /// wrapped Db's birth; a failed open surfaces here (kind
-    /// "open_failed") via the first-call reporting pattern.
+    /// SqliteErrKind::OpenFailed) via the first-call reporting pattern.
     fn open() -> db::Status {
         self.__clear();
         let _ = self.conn.query_one("SELECT 1") or self.__stash_row(err);
-        if self.err_kind != "" {
+        if self.err_kind != SqliteErrKind::None {
             return db::Status { ok: false, err: self.__err() };
         }
         return db::Status { ok: true };
@@ -103,7 +103,7 @@ locus Driver {
     fn exec(sql: String) -> db::ExecResult {
         self.__clear();
         let r = self.conn.exec(sql) or self.__stash_exec(err);
-        if self.err_kind != "" {
+        if self.err_kind != SqliteErrKind::None {
             return db::ExecResult { ok: false, err: self.__err() };
         }
         return db::ExecResult {
@@ -117,7 +117,7 @@ locus Driver {
     fn query_one(sql: String) -> db::Row {
         self.__clear();
         let r = self.conn.query_one(sql) or self.__stash_row(err);
-        if self.err_kind != "" {
+        if self.err_kind != SqliteErrKind::None {
             return db::Row { ok: false, err: self.__err() };
         }
         return db::Row { ok: true, data: r.data };
@@ -127,7 +127,7 @@ locus Driver {
     fn query_all(sql: String) -> db::Rows {
         self.__clear();
         let r = self.conn.query_all(sql) or self.__stash_rows(err);
-        if self.err_kind != "" {
+        if self.err_kind != SqliteErrKind::None {
             return db::Rows { ok: false, err: self.__err() };
         }
         return db::Rows { ok: true, csv: r.csv, n: __count_rows(r.csv) };
@@ -147,17 +147,17 @@ locus Driver {
     fn exec_params(sql: String, args: db::Args) -> db::ExecResult {
         self.__clear();
         let stmt = self.conn.prepare(sql) or self.__stash_int(err);
-        if self.err_kind == "" {
+        if self.err_kind == SqliteErrKind::None {
             self.__bind_all(stmt, args);
             let _ = self.conn.step(stmt) or self.__stash_step_done(err);
             self.conn.finalize(stmt) or self.__stash_unit(err);
         }
-        if self.err_kind != "" {
+        if self.err_kind != SqliteErrKind::None {
             return db::ExecResult { ok: false, err: self.__err() };
         }
         let counts = self.conn.query_one("SELECT changes(), last_insert_rowid()")
         or self.__stash_row(err);
-        if self.err_kind != "" {
+        if self.err_kind != SqliteErrKind::None {
             return db::ExecResult { ok: false, err: self.__err() };
         }
         return db::ExecResult {
@@ -172,17 +172,17 @@ locus Driver {
     fn query_params(sql: String, args: db::Args) -> db::Rows {
         self.__clear();
         let stmt = self.conn.prepare(sql) or self.__stash_int(err);
-        if self.err_kind != "" {
+        if self.err_kind != SqliteErrKind::None {
             return db::Rows { ok: false, err: self.__err() };
         }
         self.__bind_all(stmt, args);
         let mut csv = "";
         let mut n = 0;
-        let mut more = self.err_kind == "";
+        let mut more = self.err_kind == SqliteErrKind::None;
         while more {
             self.row_done = false;
             let row = self.conn.step(stmt) or self.__stash_row_done(err);
-            if self.row_done || self.err_kind != "" {
+            if self.row_done || self.err_kind != SqliteErrKind::None {
                 more = false;
             } else {
                 if n > 0 { csv = csv + "\n"; }
@@ -191,56 +191,57 @@ locus Driver {
             }
         }
         self.conn.finalize(stmt) or self.__stash_unit(err);
-        if self.err_kind != "" {
+        if self.err_kind != SqliteErrKind::None {
             return db::Rows { ok: false, err: self.__err() };
         }
         return db::Rows { ok: true, csv: csv, n: n };
     }
 
-    /// db::DbDriver begin — issue BEGIN; sets tx_status to "in_tx" on
-    /// success.
+    /// db::DbDriver begin — issue BEGIN; sets tx_status to
+    /// db::TxnState::InTx on success.
     fn begin() -> db::Status {
         let r = self.exec("BEGIN");
         if r.ok {
-            self.txs = "in_tx";
+            self.txs = db::TxnState::InTx;
             return db::Status { ok: true };
         }
         return db::Status { ok: false, err: r.err };
     }
 
-    /// db::DbDriver commit — issue COMMIT; tx_status becomes "idle" on
-    /// success, "aborted" on failure.
+    /// db::DbDriver commit — issue COMMIT; tx_status becomes
+    /// db::TxnState::Idle on success, db::TxnState::Aborted on failure.
     fn commit() -> db::Status {
         let r = self.exec("COMMIT");
         if r.ok {
-            self.txs = "idle";
+            self.txs = db::TxnState::Idle;
             return db::Status { ok: true };
         }
-        self.txs = "aborted";
+        self.txs = db::TxnState::Aborted;
         return db::Status { ok: false, err: r.err };
     }
 
-    /// db::DbDriver rollback — issue ROLLBACK; tx_status becomes "idle"
-    /// on success, "aborted" on failure.
+    /// db::DbDriver rollback — issue ROLLBACK; tx_status becomes
+    /// db::TxnState::Idle on success, db::TxnState::Aborted on failure.
     fn rollback() -> db::Status {
         let r = self.exec("ROLLBACK");
         if r.ok {
-            self.txs = "idle";
+            self.txs = db::TxnState::Idle;
             return db::Status { ok: true };
         }
-        self.txs = "aborted";
+        self.txs = db::TxnState::Aborted;
         return db::Status { ok: false, err: r.err };
     }
 
-    /// db::DbDriver tx_status — adapter-tracked transaction state.
-    fn tx_status() -> String {
+    /// db::DbDriver tx_status — adapter-tracked transaction state
+    /// (db::TxnState).
+    fn tx_status() -> db::TxnState {
         return self.txs;
     }
 
     // ---- private bridge helpers ----
 
     fn __clear() {
-        self.err_kind = "";
+        self.err_kind = SqliteErrKind::None;
         self.err_detail = "";
         self.err_code = 0;
         self.row_done = false;
@@ -248,7 +249,7 @@ locus Driver {
 
     // First error wins.
     fn __stash(e: DbError) {
-        if self.err_kind == "" {
+        if self.err_kind == SqliteErrKind::None {
             self.err_kind = e.kind;
             self.err_detail = e.detail;
             self.err_code = e.sqlite_code;
@@ -284,14 +285,14 @@ locus Driver {
     }
     // step on a non-query: SQLITE_DONE ("no_row") is success.
     fn __stash_step_done(e: DbError) -> Row {
-        if e.kind != "no_row" {
+        if e.kind != SqliteErrKind::NoRow {
             self.__stash(e);
         }
         return Row { };
     }
     // step in a result loop: SQLITE_DONE means "end of rows".
     fn __stash_row_done(e: DbError) -> Row {
-        if e.kind == "no_row" {
+        if e.kind == SqliteErrKind::NoRow {
             self.row_done = true;
         } else {
             self.__stash(e);
@@ -311,17 +312,18 @@ locus Driver {
     }
 }
 
-// __map_kind — sqlite DbError.kind → backend-neutral db::DbError
+// __map_kind — sqlite SqliteErrKind → backend-neutral db::DbErrKind
 // vocabulary. Shared kinds pass through; the sqlite-specific
-// statement-stage kinds collapse to "query_failed".
-fn __map_kind(kind: String) -> String {
-    if kind == "open_failed" { return "open_failed"; }
-    if kind == "exec_failed" { return "exec_failed"; }
-    if kind == "no_row" { return "no_row"; }
-    if kind == "constraint" { return "constraint"; }
-    if kind == "busy" { return "busy"; }
-    if kind == "io" { return "io"; }
-    return "query_failed";
+// statement-stage kinds collapse to db::DbErrKind::QueryFailed.
+/// Map a sqlite SqliteErrKind onto the backend-neutral db::DbErrKind.
+fn __map_kind(kind: SqliteErrKind) -> db::DbErrKind {
+    if kind == SqliteErrKind::OpenFailed { return db::DbErrKind::OpenFailed; }
+    if kind == SqliteErrKind::ExecFailed { return db::DbErrKind::ExecFailed; }
+    if kind == SqliteErrKind::NoRow { return db::DbErrKind::NoRow; }
+    if kind == SqliteErrKind::Constraint { return db::DbErrKind::Constraint; }
+    if kind == SqliteErrKind::Busy { return db::DbErrKind::Busy; }
+    if kind == SqliteErrKind::Io { return db::DbErrKind::Io; }
+    return db::DbErrKind::QueryFailed;
 }
 
 // __count_rows — row count of a newline-separated Rows.csv.

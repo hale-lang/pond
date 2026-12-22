@@ -10,8 +10,8 @@ let model = nn::Model {
     name:       "xor",
     rng_state:  42,
 };
-model.add_dense(2, 3, "sigmoid");
-model.add_dense(3, 1, "sigmoid");
+model.add_dense(2, 3, nn::Activation::Sigmoid);
+model.add_dense(3, 1, nn::Activation::Sigmoid);
 
 let xs = mat::from_rows(4, 2, "0,0, 0,1, 1,0, 1,1");
 let ys = mat::from_rows(4, 1, "0, 1, 1, 0");
@@ -49,8 +49,9 @@ production framework).
 What you get:
 
 - **Dense layers** — `add_dense(input_dim, output_dim, activation)`
-  appends one fully-connected layer to the model. Activations:
-  `"sigmoid" | "relu" | "tanh" | "linear"`.
+  appends one fully-connected layer to the model. Activations are the
+  closed `@wire_case(snake)` `Activation` enum: `Activation::Linear |
+  Relu | Sigmoid | Tanh`.
 - **No graph, no tape.** Backward is hand-coded against the
   forward pass inside `Model.train_step`. The four supported
   activations have closed-form derivatives wired into the
@@ -74,7 +75,7 @@ type Layer {
     name:           String;
     input_dim:      Int;
     output_dim:     Int;
-    activation:     String;        // "sigmoid" | "relu" | "tanh" | "linear"
+    activation:     Activation;    // Activation::Linear | Relu | Sigmoid | Tanh
     weights_offset: Int;           // window into Model.params
     weights_count:  Int;
     biases_offset:  Int;
@@ -104,7 +105,7 @@ locus Model {
         era:         Int;
         rng_state:   Int;          // LCG seed for Xavier init
     }
-    fn add_dense(input_dim: Int, output_dim: Int, activation: String);
+    fn add_dense(input_dim: Int, output_dim: Int, activation: Activation);
     fn train_step(x: Matrix, y: Matrix, lr: Float) -> Float fallible(NnError);
     fn layer_at(i: Int) -> Layer;
 
@@ -123,8 +124,8 @@ fn extract_row(m: Matrix, r: Int, cols: Int) -> Matrix;
 fn extract_row_into(m: Matrix, r: Int, cols: Int, out: Matrix);
 ```
 
-`forward(model, x)` fails with kind="empty_model" /
-"shape_mismatch" on the value channel. `train_step(x, y, lr)`
+`forward(model, x)` fails with `NnErrKind::EmptyModel` /
+`NnErrKind::ShapeMismatch` on the value channel. `train_step(x, y, lr)`
 does forward + backward + per-sample SGD update and returns the
 sample's MSE loss; shape errors `fail NnError { ... }`.
 CONTRACTS.md declares `forward` as a `Model` method — the m90
@@ -135,7 +136,7 @@ fn is the deviation, logged in FRICTION.log.
 
 ```hale
 locus Trainer {
-    params { lr: Float = 0.01; batch_size: Int = 32; }
+    params { lr: Float = 0.01; batch_size: BatchSize = 32; }
     bus { publish TrainStepEvent; }
     fn fit(model: Model, xs: Matrix, ys: Matrix, epochs: Int)
         -> () fallible(NnError);
@@ -173,10 +174,19 @@ topic TrainStepEvent { payload: TrainStep; subject: "nn.TrainStep"; }
 ### `nn::NnError` — single error payload
 
 ```hale
-type NnError { kind: String; detail: String; }
-// kinds: "shape_mismatch" | "unknown_activation" | "empty_model" |
-//        "decode_failed" | "snapshot_decode_failed"
+@wire_case(snake)
+type NnErrKind = enum { None, ShapeMismatch, UnknownActivation,
+                        EmptyModel, DecodeFailed, SnapshotDecodeFailed };
+type NnError { kind: NnErrKind; detail: String; }
+// kinds: NnErrKind::ShapeMismatch | UnknownActivation | EmptyModel |
+//        DecodeFailed | SnapshotDecodeFailed (snake wire spelling)
 ```
+
+`Layer.activation` is the closed `@wire_case(snake)` `Activation` enum
+(`Activation::Linear | Relu | Sigmoid | Tanh`, snake wire spelling) and
+`Trainer.batch_size` is `BatchSize = Int { range: 1..=10000 }`
+(strong-typing pass, hale 0.55.1) — no more magic strings or unbounded
+ints on the surface.
 
 ## Internals
 

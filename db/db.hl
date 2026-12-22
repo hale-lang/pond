@@ -23,14 +23,15 @@
 // open lazily in birth() and treat `open()` as idempotent; the
 // interface only requires the method exists.
 //
-// Status / ExecResult / Row / Rows / DbError are same-seed
-// siblings (types.hl) — referenced bare, no import.
+// Status / ExecResult / Row / Rows / DbError / DbErrKind /
+// DbBackend / TxnState are same-seed siblings (types.hl) —
+// referenced bare, no import.
 
 /// Backend-neutral relational driver interface: query, exec and
 /// transaction methods, with errors carried in the result values.
 interface DbDriver {
-    /// Identity — "postgres" | "sqlite" | "memory" | ...
-    fn backend() -> String;
+    /// Identity — which backend this driver speaks.
+    fn backend() -> DbBackend;
 
     /// Lifecycle. open() establishes the connection (idempotent);
     /// close() releases it. open returns a Status so the caller
@@ -45,7 +46,7 @@ interface DbDriver {
     /// it). Check `.ok`.
     fn exec(sql: String) -> ExecResult;
 
-    /// SELECT one row. `.ok=false, err.kind="no_row"` on empty.
+    /// SELECT one row. `.ok=false, err.kind = DbErrKind::NoRow` on empty.
     fn query_one(sql: String) -> Row;
 
     /// SELECT many rows. `.csv` newline/tab delimited, `.n` count.
@@ -65,15 +66,16 @@ interface DbDriver {
     fn query_params(sql: String, args: Args) -> Rows;
 
     // ===== transactions =====
-    // begin/commit/rollback as first-class ops; tx_status reports
-    // "idle" | "in_tx" | "aborted" (from the backend's
-    // ReadyForQuery indicator) so callers can reason about state.
+    // begin/commit/rollback as first-class ops; tx_status reports the
+    // typed `TxnState` (from the backend's ReadyForQuery indicator) so
+    // callers can reason about state.
     /// Begin a transaction.
     fn begin() -> Status;
     /// Commit the open transaction.
     fn commit() -> Status;
     /// Roll back the open transaction.
     fn rollback() -> Status;
-    /// Transaction state: "idle" | "in_tx" | "aborted".
-    fn tx_status() -> String;
+    /// Transaction state: Idle | InTx | Aborted (a pool-shaped
+    /// driver reports Pool).
+    fn tx_status() -> TxnState;
 }

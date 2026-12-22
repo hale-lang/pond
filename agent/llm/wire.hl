@@ -22,6 +22,14 @@ fn __emit_message(b: std::json::Builder, role: String, content: String) {
     b.end_object();
 }
 
+// `__role_wire` — the wire spelling of a turn role. The typed `Role`
+// enum's snake wire form already matches what both vendors expect
+// ("system" / "user" / "assistant" / "tool"), and `Other(s)` carries
+// an unmodelled role through verbatim.
+fn __role_wire(role: Role) -> String {
+    return Role::name(role);
+}
+
 // __build_anthropic_body — assemble the JSON body for an
 // Anthropic /v1/messages call.
 //
@@ -60,7 +68,7 @@ fn __build_anthropic_body(req: LlmRequest, stream: Bool) -> String {
 
     b.begin_array_field("messages");
     for m in req.messages {
-        __emit_message(b, m.role, m.content);
+        __emit_message(b, __role_wire(m.role), m.content);
     }
     b.end_array();
 
@@ -94,10 +102,10 @@ fn __build_openai_body(req: LlmRequest, stream: Bool) -> String {
 
     b.begin_array_field("messages");
     if len(req.system) > 0 {
-        __emit_message(b, "system", req.system);
+        __emit_message(b, __role_wire(Role::System), req.system);
     }
     for m in req.messages {
-        __emit_message(b, m.role, m.content);
+        __emit_message(b, __role_wire(m.role), m.content);
     }
     b.end_array();
 
@@ -123,7 +131,7 @@ fn __build_openai_body(req: LlmRequest, stream: Bool) -> String {
 // since the flat-field finder doesn't descend, we slice the
 // usage substring out first and run find_int_field on it.
 fn __parse_anthropic_response(body: String) -> LlmResponse {
-    let stop = std::json::find_string_field(body, "stop_reason");
+    let stop = __stop_reason(std::json::find_string_field(body, "stop_reason"));
 
     // Walk the `content` array, concatenating each block's
     // `text` field. Use the std::str::builder so the inner
@@ -165,6 +173,21 @@ fn __parse_anthropic_response(body: String) -> LlmResponse {
     };
 }
 
+// `__stop_reason` — fold a vendor's finish-reason wire string onto the
+// typed `StopReason`. The four reasons both vendors share collapse onto
+// EndTurn / MaxTokens / StopSequence / ToolUse (OpenAI's `stop` and
+// `length` are Anthropic's `end_turn` and `max_tokens` under other
+// names); anything else — including an absent field ("") — stays
+// `StopReason::Other(raw)` so the caller still sees what the vendor
+// said.
+fn __stop_reason(raw: String) -> StopReason {
+    if raw == "end_turn" || raw == "stop" { return StopReason::EndTurn; }
+    if raw == "max_tokens" || raw == "length" { return StopReason::MaxTokens; }
+    if raw == "stop_sequence" { return StopReason::StopSequence; }
+    if raw == "tool_use" || raw == "tool_calls" { return StopReason::ToolUse; }
+    return StopReason::Other(raw);
+}
+
 // __parse_openai_response — OpenAI's non-streaming response
 // shape:
 //
@@ -184,12 +207,12 @@ fn __parse_anthropic_response(body: String) -> LlmResponse {
 fn __parse_openai_response(body: String) -> LlmResponse {
     let choices_raw = std::json::find_field_raw(body, "choices");
     let mut text = "";
-    let mut stop = "";
+    let mut stop = StopReason::Other("");
     if len(choices_raw) > 0 {
         let it = std::json::array_first(choices_raw);
         if !it.done {
             let first = it.element;
-            stop = std::json::find_string_field(first, "finish_reason");
+            stop = __stop_reason(std::json::find_string_field(first, "finish_reason"));
             // message is a nested object; slice it then dig.
             let msg_raw = std::json::find_field_raw(first, "message");
             if len(msg_raw) > 0 {

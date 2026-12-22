@@ -11,6 +11,11 @@
 //       fn fail(job_id: Int, retry: Bool) -> () fallible(JobError);
 //   }
 //
+// Strong-typing pass (hale 0.55.1): `enqueue` returns the distinct
+// `JobId`, `ack`/`fail` take a `JobId`, `max_attempts` is the bounded
+// `AttemptLimit`, and the sqlite failure class is matched as the
+// closed `sqlite::SqliteErrKind` enum (never a string compare).
+//
 // `db` is an injected pond/sqlite `Db` — the CALLER owns its
 // lifecycle (opens it, keeps it alive while the Queue lives,
 // closes it via scope exit). Holding a locus ref in another
@@ -20,8 +25,8 @@
 // birth() runs the schema bringup (CREATE TABLE IF NOT EXISTS —
 // idempotent). Lifecycle methods can't be fallible, so a bringup
 // failure stamps `schema_error` and every queue op reports it as
-// `JobError { kind: "db", ... }` — the same first-call pattern
-// pond/sqlite uses for open failures.
+// `JobError { kind: JobErrKind::Db, ... }` — the same first-call
+// pattern pond/sqlite uses for open failures.
 //
 // Error bridging: `or handler(err)` handlers may themselves be
 // fallible since hale 400ac68 (implicit propagation through the
@@ -73,8 +78,8 @@ locus Queue {
         // --- private state (not part of the contract) ---
 
         // Stamped by birth() when the schema bringup fails;
-        // every op then fails kind="db" until fixed. (birth is a
-        // lifecycle body — it can't be fallible, so this one
+        // every op then fails JobErrKind::Db until fixed. (birth is
+        // a lifecycle body — it can't be fallible, so this one
         // stash survives the item-16 cleanup.)
         schema_error: String = "";
     }
@@ -99,13 +104,13 @@ locus Queue {
 
     // ---- public surface (CONTRACTS.md) ----
 
-    /// Append a new ready row; returns its row id. `kind` / `payload`
+    /// Append a new ready row; returns its `JobId`. `kind` / `payload`
     /// are bound parameters, never spliced into the SQL text.
     fn enqueue(
         kind: String,
         payload: String,
-        max_attempts: Int
-    ) -> Int fallible(JobError) {
+        max_attempts: AttemptLimit
+    ) -> JobId fallible(JobError) {
         self.__guard() or raise;
         let sql = "INSERT INTO " + self.table
             + " (kind, payload, attempt, max_attempts, state)"
@@ -113,15 +118,16 @@ locus Queue {
         let stmt = self.db.prepare(sql) or self.__db_int(err);
         self.db.bind_text(stmt, 1, kind) or self.__db_unit_fin(err, stmt);
         self.db.bind_text(stmt, 2, payload) or self.__db_unit_fin(err, stmt);
-        self.db.bind_int(stmt, 3, max_attempts) or self.__db_unit_fin(err, stmt);
+        self.db.bind_int(stmt, 3, Int(max_attempts))
+        or self.__db_unit_fin(err, stmt);
         // step on an INSERT lands on SQLITE_DONE, which the
-        // sqlite driver reports as kind="no_row" — that's the
+        // sqlite driver reports as SqliteErrKind::NoRow — that's the
         // SUCCESS path here, so the bridge treats it as success.
         let _ = self.db.step(stmt) or self.__db_step_fin(err, stmt);
         self.db.finalize(stmt) or self.__db_unit(err);
         let row = self.db.query_one("SELECT last_insert_rowid()")
         or self.__db_row(err);
-        return std::str::parse_int(row.data) or 0;
+        return JobId(std::str::parse_int(row.data) or 0);
     }
 
     // dequeue — claim the oldest ready row (FIFO). The standard
@@ -129,10 +135,10 @@ locus Queue {
     // UPDATE ... WHERE id = <id> AND state = 'ready'. If the
     // UPDATE affected 0 rows another worker won the race — rescan
     // (bounded) rather than fail, so contention stays invisible
-    // to the caller. Zero ready rows → fail kind="empty".
+    // to the caller. Zero ready rows → fail JobErrKind::Empty.
     // @unbounded: the payload is built on the failure-EXIT path, which runs at most once per call.
     /// Claim the oldest ready row (FIFO) and mark it in_flight;
-    /// fails kind="empty" when none is ready.
+    /// fails `JobErrKind::Empty` when none is ready.
     @unbounded
     fn dequeue() -> Job fallible(JobError) {
         self.__guard() or raise;
@@ -144,7 +150,7 @@ locus Queue {
             let j = __parse_job_row(row.data);
             let upd = "UPDATE " + self.table
                 + " SET state = 'in_flight', claimed_at = strftime('%s','now')"
-                + " WHERE id = " + to_string(j.id) + " AND state = 'ready'";
+                + " WHERE id = " + to_string(Int(j.id)) + " AND state = 'ready'";
             let r = self.db.exec(upd) or self.__db_exec(err);
             if r.rows_affected > 0 {
                 return j;
@@ -153,26 +159,26 @@ locus Queue {
             tries = tries + 1;
         }
         fail JobError {
-            kind: "db",
+            kind: JobErrKind::Db,
             detail: "dequeue: lost 100 consecutive claim races on " + self.table,
         };
     }
 
     // ack — mark a claimed row done. Only an 'in_flight' row can
-    // be acked; anything else fails kind="not_found".
+    // be acked; anything else fails JobErrKind::NotFound.
     // @unbounded: the payload is built on the failure-EXIT path, which runs at most once per call.
-    /// Mark a claimed in_flight row done; fails kind="not_found"
+    /// Mark a claimed in_flight row done; fails `JobErrKind::NotFound`
     /// when no in_flight row has that id.
     @unbounded
-    fn ack(job_id: Int) -> () fallible(JobError) {
+    fn ack(job_id: JobId) -> () fallible(JobError) {
         self.__guard() or raise;
         let upd = "UPDATE " + self.table + " SET state = 'done'"
-            + " WHERE id = " + to_string(job_id) + " AND state = 'in_flight'";
+            + " WHERE id = " + to_string(Int(job_id)) + " AND state = 'in_flight'";
         let r = self.db.exec(upd) or self.__db_exec(err);
         if r.rows_affected <= 0 {
             fail JobError {
-                kind: "not_found",
-                detail: "ack: no in_flight row with id " + to_string(job_id),
+                kind: JobErrKind::NotFound,
+                detail: "ack: no in_flight row with id " + to_string(Int(job_id)),
             };
         }
     }
@@ -192,20 +198,20 @@ locus Queue {
     /// Record a failed invocation: retry=true re-readies the row with
     /// attempt+1, retry=false dead-letters it.
     @unbounded
-    fn fail(job_id: Int, retry: Bool) -> () fallible(JobError) {
+    fn fail(job_id: JobId, retry: Bool) -> () fallible(JobError) {
         self.__guard() or raise;
         let mut upd = "UPDATE " + self.table + " SET state = 'failed'"
-            + " WHERE id = " + to_string(job_id) + " AND state = 'in_flight'";
+            + " WHERE id = " + to_string(Int(job_id)) + " AND state = 'in_flight'";
         if retry {
             upd = "UPDATE " + self.table
                 + " SET state = 'ready', attempt = attempt + 1"
-                + " WHERE id = " + to_string(job_id) + " AND state = 'in_flight'";
+                + " WHERE id = " + to_string(Int(job_id)) + " AND state = 'in_flight'";
         }
         let r = self.db.exec(upd) or self.__db_exec(err);
         if r.rows_affected <= 0 {
             fail JobError {
-                kind: "not_found",
-                detail: "fail: no in_flight row with id " + to_string(job_id),
+                kind: JobErrKind::NotFound,
+                detail: "fail: no in_flight row with id " + to_string(Int(job_id)),
             };
         }
     }
@@ -215,7 +221,7 @@ locus Queue {
     fn __guard() -> () fallible(JobError) {
         if self.schema_error != "" {
             fail JobError {
-                kind: "db",
+                kind: JobErrKind::Db,
                 detail: "schema bringup failed at birth: " + self.schema_error,
             };
         }
@@ -226,7 +232,8 @@ locus Queue {
     // wins) and returns a sentinel.
     fn __schema_err(e: sqlite::DbError) -> sqlite::ExecResult {
         if self.schema_error == "" {
-            self.schema_error = e.kind + ": " + e.detail;
+            self.schema_error = sqlite::SqliteErrKind::name(e.kind)
+                + ": " + e.detail;
         }
         return sqlite::ExecResult { };
     }
@@ -238,45 +245,67 @@ locus Queue {
     //      failing so an aborted enqueue can't leak the handle.
 
     fn __db_int(e: sqlite::DbError) -> Int fallible(JobError) {
-        fail JobError { kind: "db", detail: e.kind + ": " + e.detail };
+        fail JobError {
+            kind: JobErrKind::Db,
+            detail: sqlite::SqliteErrKind::name(e.kind) + ": " + e.detail,
+        };
     }
 
     fn __db_unit(e: sqlite::DbError) -> () fallible(JobError) {
-        fail JobError { kind: "db", detail: e.kind + ": " + e.detail };
+        fail JobError {
+            kind: JobErrKind::Db,
+            detail: sqlite::SqliteErrKind::name(e.kind) + ": " + e.detail,
+        };
     }
 
     fn __db_unit_fin(e: sqlite::DbError, stmt: Int) -> () fallible(JobError) {
         self.db.finalize(stmt) or discard;
-        fail JobError { kind: "db", detail: e.kind + ": " + e.detail };
+        fail JobError {
+            kind: JobErrKind::Db,
+            detail: sqlite::SqliteErrKind::name(e.kind) + ": " + e.detail,
+        };
     }
 
-    // step-on-INSERT bridge: SQLITE_DONE ("no_row") is success.
+    // step-on-INSERT bridge: SQLITE_DONE (SqliteErrKind::NoRow) is
+    // success.
     fn __db_step_fin(e: sqlite::DbError, stmt: Int) -> sqlite::Row fallible(JobError) {
-        if e.kind != "no_row" {
+        if e.kind != sqlite::SqliteErrKind::NoRow {
             self.db.finalize(stmt) or discard;
-            fail JobError { kind: "db", detail: e.kind + ": " + e.detail };
+            fail JobError {
+                kind: JobErrKind::Db,
+                detail: sqlite::SqliteErrKind::name(e.kind) + ": " + e.detail,
+            };
         }
         return sqlite::Row { };
     }
 
     fn __db_exec(e: sqlite::DbError) -> sqlite::ExecResult fallible(JobError) {
-        fail JobError { kind: "db", detail: e.kind + ": " + e.detail };
+        fail JobError {
+            kind: JobErrKind::Db,
+            detail: sqlite::SqliteErrKind::name(e.kind) + ": " + e.detail,
+        };
     }
 
     fn __db_row(e: sqlite::DbError) -> sqlite::Row fallible(JobError) {
-        fail JobError { kind: "db", detail: e.kind + ": " + e.detail };
+        fail JobError {
+            kind: JobErrKind::Db,
+            detail: sqlite::SqliteErrKind::name(e.kind) + ": " + e.detail,
+        };
     }
 
     // dequeue's SELECT bridge: zero ready rows is the contract's
-    // kind="empty", anything else is kind="db".
+    // JobErrKind::Empty, anything else is JobErrKind::Db.
     fn __db_row_or_empty(e: sqlite::DbError) -> sqlite::Row fallible(JobError) {
-        if e.kind == "no_row" {
+        if e.kind == sqlite::SqliteErrKind::NoRow {
             fail JobError {
-                kind: "empty",
+                kind: JobErrKind::Empty,
                 detail: "no ready jobs in " + self.table,
             };
         }
-        fail JobError { kind: "db", detail: e.kind + ": " + e.detail };
+        fail JobError {
+            kind: JobErrKind::Db,
+            detail: sqlite::SqliteErrKind::name(e.kind) + ": " + e.detail,
+        };
     }
 }
 
@@ -288,7 +317,7 @@ fn __parse_job_row(data: String) -> Job {
     let total = len(data);
     let t1 = std::str::index_of(data, "\t");
     if t1 < 0 { return Job { }; }
-    let id = std::str::parse_int(data[0..t1]) or 0;
+    let id = JobId(std::str::parse_int(data[0..t1]) or 0);
 
     let rest1 = data[(t1 + 1)..total];
     let t2 = std::str::index_of(rest1, "\t");
@@ -298,7 +327,7 @@ fn __parse_job_row(data: String) -> Job {
     let rest2 = rest1[(t2 + 1)..len(rest1)];
     let t3 = std::str::index_of(rest2, "\t");
     if t3 < 0 { return Job { id: id, attempt: attempt }; }
-    let max_attempts = std::str::parse_int(rest2[0..t3]) or 3;
+    let max_attempts = __clamp_attempts(std::str::parse_int(rest2[0..t3]) or 3);
 
     let rest3 = rest2[(t3 + 1)..len(rest2)];
     let t4 = std::str::index_of(rest3, "\t");
@@ -315,4 +344,14 @@ fn __parse_job_row(data: String) -> Job {
         attempt: attempt,
         max_attempts: max_attempts,
     };
+}
+
+// __clamp_attempts — a stored max_attempts outside 1..=100 (hand-edited
+// row, legacy row) clamps into the AttemptLimit range instead of
+// failing the parse.
+fn __clamp_attempts(n: Int) -> AttemptLimit {
+    let mut v = n;
+    if v < 1 { v = 1; }
+    if v > 100 { v = 100; }
+    return AttemptLimit(v) or clamp;
 }

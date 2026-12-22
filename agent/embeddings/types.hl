@@ -31,8 +31,22 @@ type Rows {
     csv: String;
 }
 
-/// The single fallible(EmbError) payload for this lib; `kind` is
-/// "dim_mismatch", "bad_k", "zero_magnitude", or "not_found".
+/// Closed error vocabulary carried by `EmbError.kind`. Wire spelling is
+/// snake_case (`EmbErrKind::parse(s)` / `EmbErrKind::name(v)`), so an
+/// unknown tag cannot be constructed.
+@wire_case(snake)
+/// `EmbError.kind`: None (no error) | DimMismatch | BadK | ZeroMagnitude |
+/// NotFound.
+type EmbErrKind = enum {
+    None,
+    DimMismatch,
+    BadK,
+    ZeroMagnitude,
+    NotFound
+};
+
+/// The single fallible(EmbError) payload for this lib. `kind` names the
+/// failure class (see `EmbErrKind`).
 type EmbError {
-    kind: String;
+    kind: EmbErrKind = EmbErrKind::None;
 }

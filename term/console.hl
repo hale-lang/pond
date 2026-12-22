@@ -26,17 +26,16 @@
 /// blocks that degrade to plain text when piped or NO_COLOR'd.
 locus Console {
     params {
-        /// -1 = detect_profile() at birth. Pass an explicit
-        /// profile (e.g. PROFILE_NONE for --no-color flags).
-        profile: Int = -1;
+        /// Color profile; `Auto` (the default) resolves from the
+        /// environment at paint time (`detect_profile()`). Pass an
+        /// explicit profile (e.g. `ColorProfile::Ascii` for
+        /// --no-color flags).
+        profile: ColorProfile = ColorProfile::Auto;
         /// 0 = probe terminal width at birth (fallback 60).
         out_width: Int = 0;
     }
 
     birth() {
-        if self.profile < 0 {
-            self.profile = detect_profile();
-        }
         if self.out_width == 0 {
             let w = width();
             if w > 0 {

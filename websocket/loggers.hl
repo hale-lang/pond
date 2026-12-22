@@ -19,18 +19,20 @@ locus NoopWsLogger {
 }
 
 /// WsLogger sink that emits one `[ws <phase>] <detail>` line per event to
-/// stderr (plus optional bytes=N / op=N suffixes). Default when no `logger:`
-/// override is supplied to WsClient.
+/// stderr (plus optional bytes=N / op=<opcode> suffixes). Default when no
+/// `logger:` override is supplied to WsClient.
 locus StderrWsLogger {
     /// Print one WsClient trace event to stderr.
     fn on_event(e: WsLogEvent) {
-        if e.bytes > 0 && e.op >= 0 {
+        let has_bytes = e.bytes > 0B;
+        let has_op = e.op != WsOpcode::None;
+        if has_bytes && has_op {
             println("[ws ", e.phase, "] ", e.detail,
-                " op=", e.op, " bytes=", e.bytes);
-        } else if e.bytes > 0 {
+                " op=", e.op, " bytes=", e.bytes / 1B);
+        } else if has_bytes {
             println("[ws ", e.phase, "] ", e.detail,
-                " bytes=", e.bytes);
-        } else if e.op >= 0 {
+                " bytes=", e.bytes / 1B);
+        } else if has_op {
             println("[ws ", e.phase, "] ", e.detail,
                 " op=", e.op);
         } else {

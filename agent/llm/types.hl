@@ -17,11 +17,76 @@ unit MiB = 1048576 B;
 /// `16MiB` is 16777216 B; divide by `1B` at a raw socket recv boundary.
 type ByteCount = quantity Int in B;
 
+@wire_case(snake)
+/// The role a turn is spoken by, on the wire as the vendors' own
+/// snake spelling. `Other(String)` keeps a role this library does not
+/// model (a proxy or gateway role, say) verbatim instead of failing
+/// the parse.
+type Role = enum {
+    /// The instruction turn: sets behaviour for the whole conversation.
+    System,
+    /// A turn from the asker.
+    User,
+    /// A reply from the assistant.
+    Assistant,
+    /// The result of a tool call.
+    Tool,
+    /// A role this library does not model; carries the raw wire string.
+    Other(String) `json:",other"`
+};
+
+@wire_case(snake)
+/// Why generation stopped, in the vendors' own snake spelling. Both
+/// Anthropic (`end_turn` / `max_tokens` / `stop_sequence` / `tool_use`)
+/// and OpenAI (`stop` / `length` / `tool_calls`) fold onto these
+/// variants; `Other(String)` keeps a reason this library does not
+/// model verbatim. An empty wire field stays `Other("")`.
+type StopReason = enum {
+    /// The assistant produced a complete reply (Anthropic `end_turn`,
+    /// OpenAI `stop`).
+    EndTurn,
+    /// Generation hit the requested token ceiling (Anthropic
+    /// `max_tokens`, OpenAI `length`).
+    MaxTokens,
+    /// A stop sequence was matched (Anthropic `stop_sequence`).
+    StopSequence,
+    /// The model asked for a tool call (Anthropic `tool_use`, OpenAI
+    /// `tool_calls`).
+    ToolUse,
+    /// A finish reason this library does not model; carries the raw
+    /// wire string.
+    Other(String) `json:",other"`
+};
+
+@wire_case(snake)
+/// Which kind of LLM failure happened, so a caller can branch on the
+/// failure without parsing the detail string. The wire spelling is the
+/// snake form of each variant name.
+type LlmErrKind = enum {
+    /// The base_url could not be parsed, or carried an unsupported
+    /// scheme.
+    BadUrl,
+    /// Connect / TLS / response-parse failure: the request never got a
+    /// usable answer.
+    Http,
+    /// The vendor answered 2xx but the body is not the shape it
+    /// promised.
+    ParseFailed,
+    /// The client's `credential` is not ready, so no key exists to
+    /// send.
+    MissingApiKey,
+    /// The vendor answered non-2xx; `status` carries the code and
+    /// `detail` the envelope's error.message.
+    VendorError,
+    /// A failure this library does not model; carries the raw string.
+    Other(String) `json:",other"`
+};
+
 /// One chat message in an LlmRequest. Local shape (no dependency on
 /// pond/agent/conversation::Message — that type also carries `ts`,
-/// which the vendors don't take). Roles are "user"/"assistant"/"system".
+/// which the vendors don't take). `role` is the typed turn role.
 type LlmMsg {
-    role: String = "";
+    role: Role = Role::User;
     content: String = "";
 }
 
@@ -39,22 +104,22 @@ type LlmRequest {
 
 /// The parsed response from a completion call. `text` is the assistant
 /// text (across content blocks for Anthropic; message.content for
-/// OpenAI); `stop_reason` is the vendor's reason tag verbatim; token
-/// counts come from the vendor's usage block (0 if not included).
+/// OpenAI); `stop_reason` is the typed finish reason (an absent wire
+/// field stays `StopReason::Other("")`); token counts come from the
+/// vendor's usage block (0 if not included).
 type LlmResponse {
     text: String = "";
-    stop_reason: String = "";
+    stop_reason: StopReason = StopReason::Other("");
     input_tokens: Int = 0;
     output_tokens: Int = 0;
 }
 
 /// The single fallible(LlmError) payload for every fallible surface in
-/// this lib. `kind` is "bad_url" (unparseable/unsupported scheme),
-/// "http" (connect/TLS/parse failure), "parse_failed", "missing_api_key",
-/// or "vendor_error" (non-2xx envelope; `detail` from error.message).
-/// `status` carries the HTTP status code when known, 0 otherwise.
+/// this lib. `kind` says which kind of failure this is — branch on it,
+/// not on `detail`. `status` carries the HTTP status code when known,
+/// 0 otherwise.
 type LlmError {
-    kind: String = "";
+    kind: LlmErrKind = LlmErrKind::Http;
     status: Int = 0;
     detail: String = "";
 }

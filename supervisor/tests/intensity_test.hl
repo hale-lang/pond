@@ -10,7 +10,7 @@ import ".." as sup;
 
 fn main() {
     // ----- default gate: 3 restarts per 60s window -----
-    let strat = sup::SupStrategy { kind: "one_for_one" };
+    let strat = sup::SupStrategy::OneForOne;
     let s = sup::Supervisor { strategy: strat };
 
     std::test::assert(!s.has_window,
@@ -35,7 +35,7 @@ fn main() {
 
     // ----- max_restarts=0: the fresh-window branch always -----
     // permits the FIRST failure; the second is blocked.
-    let strat0 = sup::SupStrategy { kind: "escalate" };
+    let strat0 = sup::SupStrategy::OneForAll;
     let s0 = sup::Supervisor { strategy: strat0, max_restarts: 0 };
     std::test::assert(s0.intensity_check(),
         "a fresh window always permits its first failure");
@@ -46,7 +46,7 @@ fn main() {
     // A 1ms sleep between calls makes the elapsed monotonic time
     // exceed the 0ns window, so the count resets to 1 on every call
     // and the gate never trips.
-    let stratn = sup::SupStrategy { kind: "one_for_one" };
+    let stratn = sup::SupStrategy::OneForOne;
     let sn = sup::Supervisor {
         strategy: stratn,
         max_restarts: 1,

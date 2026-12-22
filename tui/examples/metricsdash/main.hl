@@ -74,6 +74,7 @@ locus Dash {
     params {
         source: String = "";
         scrape_secs: Int = 2;
+        /// Rate ticks map to seconds (the Program's own `fps`).
         fps: Int = 30;
 
         series: SeriesMap = SeriesMap { };
@@ -218,7 +219,7 @@ locus Dash {
     // ---- Update ----
 
     fn update(e: tui::Event, s: tui::Screen) -> Bool {
-        if e.kind == "tick" {
+        if e.kind == tui::EventKind::Tick {
             self.tick_n = self.tick_n + 1;
             if !self.paused {
                 if self.tick_n % (self.scrape_secs * self.fps) == 0 {
@@ -230,21 +231,22 @@ locus Dash {
 
         let page = s.h - 3;
 
-        if e.kind == "key" && e.key == "char" && e.ctrl && e.ch == 99 {
-            return true; // ^C
-        }
-        if e.kind == "mouse" {
-            if e.btn == "wheel_up" { self.scroll(-3, page); }
-            if e.btn == "wheel_down" { self.scroll(3, page); }
+        if e.kind == tui::EventKind::Key && e.key == "char" && e.ctrl
+            && e.ch == 99 {
+                return true; // ^C
+            }
+        if e.kind == tui::EventKind::Mouse {
+            if e.btn == tui::MouseBtn::ScrollUp { self.scroll(-3, page); }
+            if e.btn == tui::MouseBtn::ScrollDown { self.scroll(3, page); }
             return false;
         }
 
         if self.filtering {
-            if e.kind == "key" && e.key == "enter" {
+            if e.kind == tui::EventKind::Key && e.key == "enter" {
                 self.set_editing(false);
                 return false;
             }
-            if e.kind == "key" && e.key == "esc" {
+            if e.kind == tui::EventKind::Key && e.key == "esc" {
                 self.filter.set_value("");
                 self.set_editing(false);
                 return false;
@@ -253,7 +255,7 @@ locus Dash {
             return false;
         }
 
-        if e.kind == "key" {
+        if e.kind == tui::EventKind::Key {
             if e.key == "char" && e.ch == 113 { return true; } // q
             if e.key == "char" && e.ch == 47 { self.set_editing(true); } // /
             if e.key == "char" && e.ch == 112 { // p

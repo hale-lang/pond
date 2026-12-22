@@ -24,6 +24,7 @@
 // Run:  hale test pq/
 
 import "../wire" as wire;
+import "../../db" as db;
 
 fn main() {
     // ---- big-endian helpers round-trip ----
@@ -234,20 +235,22 @@ fn main() {
     // which needs the vendored db import to compile and so can't be
     // unit-tested directly in-tree) -- this is the offline
     // "classification level" test: a transient peer-close mid-exchange
-    // must classify as retryable ("io"), never "auth_failed", and the
-    // fail-fast set open() short-circuits on must be exactly the
+    // must classify as retryable (db::DbErrKind::Io), never AuthFailed,
+    // and the fail-fast set open() short-circuits on must be exactly the
     // definitive-outcome kinds.
-    std::test::assert_eq_str(wire::sasl_retryable_kind(), "io",
+    std::test::assert_eq_str(db::DbErrKind::name(wire::sasl_retryable_kind()), "io",
         "a transient peer-close mid-SASL-exchange is classified io (retryable)");
+    std::test::assert(wire::sasl_retryable_kind() == db::DbErrKind::Io,
+        "the retryable kind is the db::DbErrKind::Io value");
     std::test::assert(!wire::is_fail_fast_kind(wire::sasl_retryable_kind()),
         "io is NOT in open()'s fail-fast set -- a transient close must retry");
-    std::test::assert(wire::is_fail_fast_kind("auth_failed"),
+    std::test::assert(wire::is_fail_fast_kind(db::DbErrKind::AuthFailed),
         "auth_failed (rejected password / protocol violation / sig mismatch) is fail-fast");
-    std::test::assert(wire::is_fail_fast_kind("unsupported"),
+    std::test::assert(wire::is_fail_fast_kind(db::DbErrKind::Unsupported),
         "an unsupported auth method is fail-fast");
-    std::test::assert(wire::is_fail_fast_kind("startup_rejected"),
+    std::test::assert(wire::is_fail_fast_kind(db::DbErrKind::StartupRejected),
         "a pre-auth ErrorResponse (bad db name / pg_hba / conn limit) is fail-fast, not retried 8x");
-    std::test::assert(!wire::is_fail_fast_kind("open_failed"),
+    std::test::assert(!wire::is_fail_fast_kind(db::DbErrKind::OpenFailed),
         "a generic connect failure keeps retrying (unchanged baseline behaviour)");
 
     // ================= SSLRequest preamble (TLS negotiation) =================
@@ -347,9 +350,9 @@ fn main() {
     // cert-verification outcome, and verify-full must fail cleanly/fast, not
     // after an 8x retry storm. A peer-close BEFORE the reply stays "io"
     // (retryable — same cold-dial transient class the retry loop targets).
-    std::test::assert(wire::is_fail_fast_kind("tls"),
+    std::test::assert(wire::is_fail_fast_kind(db::DbErrKind::Tls),
         "a definitive TLS negotiation failure is fail-fast (no retry storm)");
-    std::test::assert(!wire::is_fail_fast_kind("io"),
+    std::test::assert(!wire::is_fail_fast_kind(db::DbErrKind::Io),
         "a peer-close before the SSLRequest reply is retryable (io), unchanged");
 
     // ================= F4: SSLRequest reply classification (truth table) =================

@@ -51,6 +51,10 @@
 //   4 DEBUG → 5
 //   5 TRACE → 1
 
+/// Events per OTLP batch: 1 (flush on every event) to 10000. Reaching it
+/// flushes the pending buffer immediately.
+type BatchSize = Int { range: 1..=10000; };
+
 /// OTLP/HTTP log sink: subscribes to "log.**", batches events, and
 /// POSTs each batch as OTLP/JSON to `endpoint`; also wears the
 /// `std::text::Sink` shape (write/line/newline).
@@ -60,8 +64,8 @@ locus OtlpSink {
         endpoint: String = "";
         /// `service.name` resource attribute on every batch.
         service_name: String = "hale-app";
-        /// Events per batch; reaching it flushes immediately.
-        batch_size: Int = 32;
+        /// Events per batch (1..=10000); reaching it flushes immediately.
+        batch_size: BatchSize = 32;
 
         // Internal batch buffer — newline-separated "level\tpath\tmsg"
         // rows. Cleared after each flush attempt.

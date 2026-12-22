@@ -14,13 +14,13 @@ import ".." as db;
 fn main() {
     // ---- result-record defaults ----
     let e = db::DbError { };
-    std::test::assert_eq_str(e.kind, "", "DbError.kind default (empty = no error)");
+    std::test::assert(e.kind == db::DbErrKind::None, "DbError.kind default (None = no error)");
     std::test::assert_eq_int(e.engine_code, 0, "DbError.engine_code default");
     std::test::assert_eq_str(e.detail, "", "DbError.detail default");
 
     let st = db::Status { };
     std::test::assert(!st.ok, "Status.ok defaults false");
-    std::test::assert_eq_str(st.err.kind, "", "Status.err defaults to no-error");
+    std::test::assert(st.err.kind == db::DbErrKind::None, "Status.err defaults to no-error");
 
     let ex = db::ExecResult { };
     std::test::assert(!ex.ok, "ExecResult.ok defaults false");
@@ -40,17 +40,29 @@ fn main() {
     let full = db::Row {
         ok: true,
         data: "a\tb",
-        err: db::DbError { kind: "", engine_code: 0, detail: "" },
+        err: db::DbError { kind: db::DbErrKind::None, engine_code: 0, detail: "" },
     };
     std::test::assert(full.ok, "constructed Row.ok");
     std::test::assert_eq_str(full.data, "a\tb", "constructed Row.data");
 
     let failed = db::Status {
         ok: false,
-        err: db::DbError { kind: "open_failed", engine_code: 14, detail: "nope" },
+        err: db::DbError { kind: db::DbErrKind::OpenFailed, engine_code: 14, detail: "nope" },
     };
-    std::test::assert_eq_str(failed.err.kind, "open_failed", "error kind travels");
+    std::test::assert(failed.err.kind == db::DbErrKind::OpenFailed, "error kind travels");
     std::test::assert_eq_int(failed.err.engine_code, 14, "engine_code travels");
+
+    // ---- typed closed sets: wire spelling + parse round-trip ----
+    std::test::assert_eq_str(db::DbErrKind::name(db::DbErrKind::OpenFailed), "open_failed",
+        "DbErrKind wire name");
+    std::test::assert_eq_str(db::DbErrKind::name(db::DbErrKind::None), "none",
+        "DbErrKind None wire name");
+    let parsed = db::DbErrKind::parse("no_row") or db::DbErrKind::None;
+    std::test::assert(parsed == db::DbErrKind::NoRow, "DbErrKind::parse(no_row)");
+    std::test::assert_eq_str(db::DbBackend::name(db::DbBackend::Postgres), "postgres",
+        "DbBackend wire name");
+    std::test::assert_eq_str(db::TxnState::name(db::TxnState::Pool), "pool",
+        "TxnState wire name");
 
     // ---- Args: ordered bind list ----
     let a = db::Args { };

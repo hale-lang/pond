@@ -199,9 +199,9 @@ locus Tracer {
     }
 
     /// Assemble the OTLP/HTTP JSON batch from the completed-spans buffer and
-    /// POST it to `endpoint` as application/json. Error kinds: "io" (transport
-    /// failed) and "non_2xx" (collector rejected). The buffer is cleared only
-    /// on 2xx; an empty buffer is a successful no-op.
+    /// POST it to `endpoint` as application/json. Error kinds: TraceErrKind::Io
+    /// (transport failed) and TraceErrKind::Non2xx (collector rejected). The
+    /// buffer is cleared only on 2xx; an empty buffer is a successful no-op.
     fn export_otlp(endpoint: String) -> () fallible(TraceError) {
         if len(self.completed_buf) == 0 {
             // Nothing to export — success.
@@ -215,7 +215,7 @@ locus Tracer {
             ) or __raise_transport(err, endpoint);
             if resp.status < 200 || resp.status >= 300 {
                 fail TraceError {
-                    kind: "non_2xx",
+                    kind: TraceErrKind::Non2xx,
                     detail: "OTLP collector at " + endpoint
                         + " rejected the batch with status "
                         + to_string(resp.status),
@@ -284,7 +284,7 @@ fn __raise_transport(
     endpoint: String
 ) -> std::http::ClientResponse fallible(TraceError) {
     fail TraceError {
-        kind: "io",
+        kind: TraceErrKind::Io,
         detail: "OTLP POST to " + endpoint + " failed: "
             + e.kind + " (" + e.detail + ")",
     };

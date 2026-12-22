@@ -5,14 +5,32 @@
 
 import ".." as sess;
 
-// or-handler for verify_cookie failures: encode err.kind into the
-// id slot so main can assert on it. Signed sessions in this file
-// never carry an id starting with "ERR:".
+// or-handler for verify_cookie failures: encode the wire name of
+// err.kind into the id slot so main can assert on it. Signed sessions
+// in this file never carry an id starting with "ERR:".
 fn ver_err(e: sess::SessionError) -> sess::Session {
-    return sess::Session { id: "ERR:" + e.kind, data: "" };
+    return sess::Session { id: "ERR:" + sess::SessionErrKind::name(e.kind), data: "" };
 }
 
 fn main() {
+    // ---- SessionErrKind wire surface ---------------------------
+
+    std::test::assert_eq_str(sess::SessionErrKind::name(sess::SessionErrKind::Tampered),
+        "tampered", "SessionErrKind wire name");
+    std::test::assert_eq_str(sess::SessionErrKind::name(sess::SessionErrKind::None),
+        "none", "SessionErrKind None wire name");
+    std::test::assert(
+        (sess::SessionErrKind::parse("expired") or sess::SessionErrKind::None)
+            == sess::SessionErrKind::Expired,
+        "SessionErrKind::parse(expired)");
+    std::test::assert(
+        (sess::SessionErrKind::parse("bogus") or sess::SessionErrKind::Missing)
+            == sess::SessionErrKind::Missing,
+        "unknown SessionErrKind name fails parse");
+    let err_default = sess::SessionError { };
+    std::test::assert(err_default.kind == sess::SessionErrKind::None,
+        "SessionError.kind defaults to None");
+
     // ---- value accessors (set/get) -----------------------------
 
     let s0 = sess::Session { id: "u-1", data: "" };

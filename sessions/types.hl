@@ -33,17 +33,24 @@ type Session {
 // SessionError — the single fallible(SessionError) payload for
 // every fallible surface in this lib.
 //
-// kind values:
-//   "missing"   — no `session=...` cookie in the Cookie header
-//   "malformed" — cookie present but not `<b64>.<b64>` shape
-//                 (truncation, wrong delimiter, empty halves)
-//   "tampered"  — HMAC mismatch (constant-time compare fails),
-//                 OR base64 decode produced garbage that the
-//                 verification path couldn't reconcile
-//   "expired"   — payload's TTL deadline is in the past relative
-//                 to the SessionStore's monotonic clock
-/// fallible(SessionError) payload for every fallible surface here:
-/// `kind` is "missing", "malformed", "tampered" or "expired".
+// kind values (wire spelling snake_case via SessionErrKind::parse/name):
+//   Missing   — no `session=...` cookie in the Cookie header
+//   Malformed — cookie present but not `<b64>.<b64>` shape
+//               (truncation, wrong delimiter, empty halves)
+//   Tampered  — HMAC mismatch (constant-time compare fails),
+//               OR base64 decode produced garbage that the
+//               verification path couldn't reconcile
+//   Expired   — payload's TTL deadline is in the past relative
+//               to the SessionStore's monotonic clock
+/// Which failure a `SessionError` describes (wire spelling snake_case:
+/// `SessionErrKind::parse(s)` / `SessionErrKind::name(v)`).
+@wire_case(snake)
+/// Kind of a session failure: None | Missing | Malformed | Tampered | Expired.
+type SessionErrKind = enum { None, Missing, Malformed, Tampered, Expired };
+
+/// fallible(SessionError) payload for every fallible surface here: `kind`
+/// names the failure class (Missing | Malformed | Tampered | Expired).
 type SessionError {
-    kind: String = "";
+    /// Failure class: None | Missing | Malformed | Tampered | Expired.
+    kind: SessionErrKind = SessionErrKind::None;
 }

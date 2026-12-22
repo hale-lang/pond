@@ -7,7 +7,7 @@
 //   - nonexistent runtime binary -> SandboxError kind
 //     "spawn_failed" on the value channel
 //
-// timeout / memory_limit_mb are documented no-ops (FRICTION.log
+// timeout / memory_limit are documented no-ops (FRICTION.log
 // § pond/agent/sandbox) so there is nothing to assert about them.
 //
 // Run:  hale test agent/sandbox/
@@ -21,7 +21,7 @@ fn err_result(e: sandbox::SandboxError) -> sandbox::SandboxResult {
     return sandbox::SandboxResult {
         exit_code: -1,
         stdout: "",
-        stderr: "ERR:" + e.kind,
+        stderr: "ERR:" + sandbox::SandboxErrKind::name(e.kind),
     };
 }
 
@@ -29,7 +29,7 @@ fn main() {
     let sb = sandbox::Sandbox {
         runtime: "/usr/bin/python3",
         timeout: 5s,
-        memory_limit_mb: 256,
+        memory_limit: 256MiB,
     };
 
     // ---- happy path: trivial snippet, captured stdout ----
@@ -51,7 +51,7 @@ fn main() {
     let dead = sandbox::Sandbox {
         runtime: "/nonexistent/pond_test_runtime",
         timeout: 1s,
-        memory_limit_mb: 64,
+        memory_limit: 64MiB,
     };
     let bad = dead.run_code("print(1)") or err_result(err);
     std::test::assert_eq_int(bad.exit_code, -1, "spawn failure substitutes -1");

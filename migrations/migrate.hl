@@ -24,11 +24,11 @@
 //
 // **Dirty state.** A failure whose ROLLBACK also fails leaves the
 // database in an unknown state: a dirty marker row is written
-// (best effort) and every subsequent run op fails kind="dirty"
-// until a human inspects the schema and calls `force(v)` —
-// golang-migrate's dirty/force protocol, but reachable only on
-// the rollback-also-failed path since normal failures roll back
-// cleanly.
+// (best effort) and every subsequent run op fails
+// MigrationErrKind::Dirty until a human inspects the schema and
+// calls `force(v)` — golang-migrate's dirty/force protocol, but
+// reachable only on the rollback-also-failed path since normal
+// failures roll back cleanly.
 //
 // **Locking.** On postgres, run ops hold `pg_advisory_lock` for
 // the duration (concurrent deploys serialize; the lock rides the
@@ -42,7 +42,10 @@
 // since v0.8.1; the v1 Bool-plus-latch shape predated that). The
 // injected driver's interface methods stay non-fallible per F.20 —
 // Migrator branches on `result.ok` and translates `result.err`
-// into MigrationError payloads.
+// into MigrationError payloads. `kind` is the closed
+// `MigrationErrKind` enum and `version` the distinct
+// `MigrationVersion` id — no stringly-typed failure classes, no
+// bare-Int versions.
 //
 // **Why no exec_params here.** The tracking INSERT interpolates
 // `name` via __quote() ('' doubling) instead of bind parameters,
@@ -67,8 +70,8 @@ import "../db" as db;
 // per the open method-frame fresh-locus bug (see header).
 //
 //   let s = migs::Migrations { };
-//   s.add(1, "create_posts", "CREATE TABLE posts (...)");
-//   s.add_rev(2, "add_comments", "CREATE TABLE comments (...)",
+//   s.add(MigrationVersion(1), "create_posts", "CREATE TABLE posts (...)");
+//   s.add_rev(MigrationVersion(2), "add_comments", "CREATE TABLE comments (...)",
 //             "DROP TABLE comments");
 /// The registered migration set, in declared order (versions must be
 /// strictly ascending); inject into a Migrator to run it.
@@ -80,13 +83,13 @@ locus Migrations {
     capacity { heap data of Migration; }
 
     /// Register a forward-only (irreversible) migration.
-    fn add(version: Int, name: String, up_sql: String) {
+    fn add(version: MigrationVersion, name: String, up_sql: String) {
         self.push(Migration { version: version, name: name, up_sql: up_sql });
         self.n = self.n + 1;
     }
 
     /// Register a reversible migration (with down_sql).
-    fn add_rev(version: Int, name: String, up_sql: String, down_sql: String) {
+    fn add_rev(version: MigrationVersion, name: String, up_sql: String, down_sql: String) {
         self.push(Migration {
             version: version,
             name: name,
@@ -125,7 +128,7 @@ locus Migrator {
     /// Create (or upgrade) the schema_migrations tracking table.
     fn ensure() -> () fallible(MigrationError) {
         let mut applied_at_ddl = "applied_at timestamptz NOT NULL DEFAULT now()";
-        if self.driver.backend() == "sqlite" {
+        if self.driver.backend() == db::DbBackend::Sqlite {
             applied_at_ddl = "applied_at text NOT NULL"
                 + " DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))";
         }
@@ -137,7 +140,7 @@ locus Migrator {
                 + applied_at_ddl + ")");
         if !e.ok {
             fail MigrationError {
-                kind: "ensure_failed",
+                kind: MigrationErrKind::EnsureFailed,
                 detail: e.err.detail,
                 engine_code: e.err.engine_code,
             };
@@ -152,7 +155,7 @@ locus Migrator {
                     + " ADD COLUMN dirty int NOT NULL DEFAULT 0");
             if !a.ok {
                 fail MigrationError {
-                    kind: "ensure_failed",
+                    kind: MigrationErrKind::EnsureFailed,
                     detail: "add dirty column: " + a.err.detail,
                     engine_code: a.err.engine_code,
                 };
@@ -162,12 +165,13 @@ locus Migrator {
 
     // current_version — highest applied version, 0 if none (or if
     // the tracking table doesn't exist yet).
-    /// Highest applied version (0 when none is recorded).
-    fn current_version() -> Int {
+    /// Highest applied version (MigrationVersion(0) when none is
+    /// recorded).
+    fn current_version() -> MigrationVersion {
         let r = self.driver.query_one(
             "SELECT coalesce(max(version),0) FROM schema_migrations");
-        if !r.ok { return 0; }
-        return std::str::parse_int(r.data) or 0;
+        if !r.ok { return MigrationVersion(0); }
+        return MigrationVersion(std::str::parse_int(r.data) or 0);
     }
 
     // dirty — true if an earlier run left dirty rows (see header).
@@ -183,12 +187,12 @@ locus Migrator {
     // pending — how many registered migrations up() would apply.
     /// How many registered migrations up() would still apply.
     fn pending() -> Int {
-        let cur = self.current_version();
+        let cur = Int(self.current_version());
         let mut i = 0;
         let mut n = 0;
         while i < self.set.count() {
             let m = self.set.entry(i);
-            if m.version > cur { n = n + 1; }
+            if Int(m.version) > cur { n = n + 1; }
             i = i + 1;
         }
         return n;
@@ -200,7 +204,7 @@ locus Migrator {
     /// count applied (0 when already current).
     fn up() -> Int fallible(MigrationError) {
         self.__pre() or raise;
-        let n = self.__up_to(self.__last_version(), 1000000000)
+        let n = self.__up_to(Int(self.__last_version()), 1000000000)
         or self.__unlock_refail(err);
         self.__unlock();
         return n;
@@ -227,7 +231,7 @@ locus Migrator {
         if n == 0 { return 0; }
         self.__pre() or raise;
         if n > 0 {
-            let k = self.__up_to(self.__last_version(), n)
+            let k = self.__up_to(Int(self.__last_version()), n)
             or self.__unlock_refail(err);
             self.__unlock();
             return k;
@@ -240,27 +244,27 @@ locus Migrator {
     // goto — migrate (up or down) to exactly version v. v must be
     // 0 (revert everything) or a registered version. Returns the
     // count of steps run.
-    /// Migrate up or down to exactly version v (0 reverts everything);
-    /// returns the count of steps run.
-    fn goto(v: Int) -> Int fallible(MigrationError) {
+    /// Migrate up or down to exactly version v (MigrationVersion(0)
+    /// reverts everything); returns the count of steps run.
+    fn goto(v: MigrationVersion) -> Int fallible(MigrationError) {
         self.__pre() or raise;
-        if v != 0 && !self.__has(v) {
+        if Int(v) != 0 && !self.__has(v) {
             self.__unlock();
             fail MigrationError {
-                kind: "not_found",
+                kind: MigrationErrKind::NotFound,
                 version: v,
-                detail: "goto: version " + to_string(v)
+                detail: "goto: version " + to_string(Int(v))
                     + " is not in the migration set",
             };
         }
-        let cur = self.current_version();
-        if v > cur {
-            let k = self.__up_to(v, 1000000000) or self.__unlock_refail(err);
+        let cur = Int(self.current_version());
+        if Int(v) > cur {
+            let k = self.__up_to(Int(v), 1000000000) or self.__unlock_refail(err);
             self.__unlock();
             return k;
         }
-        if v < cur {
-            let k = self.__down_to(v, 1000000000) or self.__unlock_refail(err);
+        if Int(v) < cur {
+            let k = self.__down_to(Int(v), 1000000000) or self.__unlock_refail(err);
             self.__unlock();
             return k;
         }
@@ -276,23 +280,23 @@ locus Migrator {
     /// Manual repair hatch: declare the schema to be at version v,
     /// deleting tracking rows above v and clearing dirty markers (the
     /// schema itself is not touched).
-    fn force(v: Int) -> () fallible(MigrationError) {
+    fn force(v: MigrationVersion) -> () fallible(MigrationError) {
         self.ensure() or raise;
         let b = self.driver.begin();
         if !b.ok {
             fail MigrationError {
-                kind: "force_failed",
+                kind: MigrationErrKind::ForceFailed,
                 version: v,
                 detail: "begin: " + b.err.detail,
                 engine_code: b.err.engine_code,
             };
         }
         let d = self.driver.exec(
-            "DELETE FROM schema_migrations WHERE version > " + to_string(v));
+            "DELETE FROM schema_migrations WHERE version > " + to_string(Int(v)));
         if !d.ok {
             let _ = self.driver.rollback();
             fail MigrationError {
-                kind: "force_failed",
+                kind: MigrationErrKind::ForceFailed,
                 version: v,
                 detail: "delete: " + d.err.detail,
                 engine_code: d.err.engine_code,
@@ -302,7 +306,7 @@ locus Migrator {
         if !u.ok {
             let _ = self.driver.rollback();
             fail MigrationError {
-                kind: "force_failed",
+                kind: MigrationErrKind::ForceFailed,
                 version: v,
                 detail: "clear dirty: " + u.err.detail,
                 engine_code: u.err.engine_code,
@@ -311,14 +315,14 @@ locus Migrator {
         let c = self.driver.commit();
         if !c.ok {
             fail MigrationError {
-                kind: "force_failed",
+                kind: MigrationErrKind::ForceFailed,
                 version: v,
                 detail: "commit: " + c.err.detail,
                 engine_code: c.err.engine_code,
             };
         }
         if self.verbose {
-            println("[migrate] forced version to ", v);
+            println("[migrate] forced version to ", Int(v));
         }
     }
 
@@ -332,17 +336,17 @@ locus Migrator {
         self.ensure() or raise;
         if self.dirty() {
             fail MigrationError {
-                kind: "dirty",
+                kind: MigrationErrKind::Dirty,
                 detail: "tracking table has dirty rows —"
                     + " inspect the schema, repair, then force(v)",
             };
         }
-        if self.driver.backend() == "postgres" {
+        if self.driver.backend() == db::DbBackend::Postgres {
             let l = self.driver.query_one(
                 "SELECT pg_advisory_lock(" + to_string(__lock_key()) + ")");
             if !l.ok {
                 fail MigrationError {
-                    kind: "lock_failed",
+                    kind: MigrationErrKind::LockFailed,
                     detail: l.err.detail,
                     engine_code: l.err.engine_code,
                 };
@@ -351,7 +355,7 @@ locus Migrator {
     }
 
     fn __unlock() {
-        if self.driver.backend() == "postgres" {
+        if self.driver.backend() == db::DbBackend::Postgres {
             let _ = self.driver.query_one(
                 "SELECT pg_advisory_unlock(" + to_string(__lock_key()) + ")");
         }
@@ -376,15 +380,18 @@ locus Migrator {
 
     fn __validate() -> () fallible(MigrationError) {
         if self.set.count() == 0 {
-            fail MigrationError { kind: "bad_set", detail: "empty migration set" };
+            fail MigrationError {
+                kind: MigrationErrKind::BadSet,
+                detail: "empty migration set",
+            };
         }
         let mut prev = 0;
         let mut i = 0;
         while i < self.set.count() {
             let m = self.set.entry(i);
-            if m.version <= prev {
+            if Int(m.version) <= prev {
                 fail MigrationError {
-                    kind: "bad_set",
+                    kind: MigrationErrKind::BadSet,
                     version: m.version,
                     name: m.name,
                     detail: "versions must be strictly ascending and >= 1",
@@ -392,38 +399,38 @@ locus Migrator {
             }
             if m.name == "" {
                 fail MigrationError {
-                    kind: "bad_set",
+                    kind: MigrationErrKind::BadSet,
                     version: m.version,
                     detail: "migration name must be non-empty",
                 };
             }
-            prev = m.version;
+            prev = Int(m.version);
             i = i + 1;
         }
     }
 
     // __last_version — highest registered version (call after
     // __validate: the set is non-empty and ascending).
-    fn __last_version() -> Int {
+    fn __last_version() -> MigrationVersion {
         let m = self.set.entry(self.set.count() - 1);
         return m.version;
     }
 
     // __find — the registration for version v (zero Migration if
     // absent — Migration.version == 0 is the miss sentinel).
-    fn __find(v: Int) -> Migration {
+    fn __find(v: MigrationVersion) -> Migration {
         let mut i = 0;
         while i < self.set.count() {
             let m = self.set.entry(i);
-            if m.version == v { return m; }
+            if Int(m.version) == Int(v) { return m; }
             i = i + 1;
         }
         return Migration { };
     }
 
-    fn __has(v: Int) -> Bool {
+    fn __has(v: MigrationVersion) -> Bool {
         let m = self.__find(v);
-        return m.version != 0;
+        return Int(m.version) != 0;
     }
 
     // ---- private: the run loops ----
@@ -431,12 +438,12 @@ locus Migrator {
     // __up_to — apply pending migrations ascending, stopping at
     // `target` (inclusive) or after max_n steps.
     fn __up_to(target: Int, max_n: Int) -> Int fallible(MigrationError) {
-        let cur = self.current_version();
+        let cur = Int(self.current_version());
         let mut n = 0;
         let mut i = 0;
         while i < self.set.count() {
             let m = self.set.entry(i);
-            if m.version > cur && m.version <= target && n < max_n {
+            if Int(m.version) > cur && Int(m.version) <= target && n < max_n {
                 self.__apply_one(m) or raise;
                 n = n + 1;
             }
@@ -451,22 +458,22 @@ locus Migrator {
         let mut n = 0;
         let mut going = true;
         while going {
-            let cur = self.current_version();
+            let cur = Int(self.current_version());
             if cur <= target || n >= max_n {
                 going = false;
             } else {
-                let m = self.__find(cur);
-                if m.version == 0 {
+                let m = self.__find(MigrationVersion(cur));
+                if Int(m.version) == 0 {
                     fail MigrationError {
-                        kind: "not_found",
-                        version: cur,
+                        kind: MigrationErrKind::NotFound,
+                        version: MigrationVersion(cur),
                         detail: "applied version " + to_string(cur)
                             + " is not in the migration set — cannot revert",
                     };
                 }
                 if m.down_sql == "" {
                     fail MigrationError {
-                        kind: "irreversible",
+                        kind: MigrationErrKind::Irreversible,
                         version: m.version,
                         name: m.name,
                         detail: "no down_sql registered",
@@ -485,7 +492,7 @@ locus Migrator {
         let b = self.driver.begin();
         if !b.ok {
             fail MigrationError {
-                kind: "migration_failed",
+                kind: MigrationErrKind::MigrationFailed,
                 version: m.version,
                 name: m.name,
                 detail: "begin: " + b.err.detail,
@@ -499,7 +506,7 @@ locus Migrator {
         }
         let t = self.driver.exec(
             "INSERT INTO schema_migrations (version, name) VALUES ("
-                + to_string(m.version) + ", " + __quote(m.name) + ")");
+                + to_string(Int(m.version)) + ", " + __quote(m.name) + ")");
         if !t.ok {
             self.__abort(m.version, m.name, "record", t.err,
                 __dirty_insert_sql(m)) or raise;
@@ -510,7 +517,7 @@ locus Migrator {
                 __dirty_insert_sql(m)) or raise;
         }
         if self.verbose {
-            println("[migrate] applied v", m.version, " ", m.name);
+            println("[migrate] applied v", Int(m.version), " ", m.name);
         }
     }
 
@@ -518,7 +525,7 @@ locus Migrator {
         let b = self.driver.begin();
         if !b.ok {
             fail MigrationError {
-                kind: "migration_failed",
+                kind: MigrationErrKind::MigrationFailed,
                 version: m.version,
                 name: m.name,
                 detail: "begin: " + b.err.detail,
@@ -532,7 +539,7 @@ locus Migrator {
         }
         let t = self.driver.exec(
             "DELETE FROM schema_migrations WHERE version = "
-                + to_string(m.version));
+                + to_string(Int(m.version)));
         if !t.ok {
             self.__abort(m.version, m.name, "unrecord", t.err,
                 __dirty_update_sql(m)) or raise;
@@ -543,18 +550,18 @@ locus Migrator {
                 __dirty_update_sql(m)) or raise;
         }
         if self.verbose {
-            println("[migrate] reverted v", m.version, " ", m.name);
+            println("[migrate] reverted v", Int(m.version), " ", m.name);
         }
     }
 
     // __abort — a step's SQL failed: roll the transaction back and
-    // fail "migration_failed" (schema untouched). If the ROLLBACK
-    // itself fails the connection state is unknown: persist the
-    // dirty marker (best effort — the connection may be unusable)
-    // and fail "rollback_failed" so later runs refuse until
-    // force(v).
+    // fail MigrationErrKind::MigrationFailed (schema untouched). If
+    // the ROLLBACK itself fails the connection state is unknown:
+    // persist the dirty marker (best effort — the connection may be
+    // unusable) and fail MigrationErrKind::RollbackFailed so later
+    // runs refuse until force(v).
     fn __abort(
-        version: Int,
+        version: MigrationVersion,
         name: String,
         stage: String,
         e: db::DbError,
@@ -564,7 +571,7 @@ locus Migrator {
         if !rb.ok {
             let _ = self.driver.exec(dirty_sql);
             fail MigrationError {
-                kind: "rollback_failed",
+                kind: MigrationErrKind::RollbackFailed,
                 version: version,
                 name: name,
                 detail: stage + ": " + e.detail
@@ -573,7 +580,7 @@ locus Migrator {
             };
         }
         fail MigrationError {
-            kind: "migration_failed",
+            kind: MigrationErrKind::MigrationFailed,
             version: version,
             name: name,
             detail: stage + ": " + e.detail,
@@ -617,10 +624,10 @@ fn __lock_key() -> Int {
 // half-happened gets its existing row flagged.
 fn __dirty_insert_sql(m: Migration) -> String {
     return "INSERT INTO schema_migrations (version, name, dirty) VALUES ("
-        + to_string(m.version) + ", " + __quote(m.name) + ", 1)";
+        + to_string(Int(m.version)) + ", " + __quote(m.name) + ", 1)";
 }
 
 fn __dirty_update_sql(m: Migration) -> String {
     return "UPDATE schema_migrations SET dirty = 1 WHERE version = "
-        + to_string(m.version);
+        + to_string(Int(m.version));
 }

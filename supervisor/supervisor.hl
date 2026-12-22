@@ -13,7 +13,7 @@ locus Supervisor {
         // bubble(err) instead of continuing to restart.
         /// Failures permitted within `window` before the supervisor
         /// bubbles; defaults to Erlang OTP's 3-in-60s.
-        max_restarts: Int = 3;
+        max_restarts: RestartLimit = 3;
         /// Length of the restart-intensity window (native Duration; 60s
         /// matches Erlang OTP's MaxT default).
         window: Duration = 60s;
@@ -33,7 +33,7 @@ locus Supervisor {
         // calls immediately. Window bookkeeping initializes lazily
         // — the first failure populates window_start rather than
         // birth() pinning a start time the supervisor may never use.
-        let _ = self.strategy.kind;
+        let _ = self.strategy;
     }
 
     // accept(c: Worker) — the substrate-level child registration.
@@ -73,12 +73,13 @@ locus Supervisor {
     /// (call before spawn_worker so on_failure can look it up by name).
     fn add_child(spec: ChildSpec, child_name: String) {
         let _ = child_name;
+        let policy_name = RestartPolicy::name(spec.policy);
         if self.spec_count == 0 {
             self.spec_names = spec.name;
-            self.spec_restarts = spec.policy;
+            self.spec_restarts = policy_name;
         } else {
             self.spec_names = self.spec_names + "\n" + spec.name;
-            self.spec_restarts = self.spec_restarts + "\n" + spec.policy;
+            self.spec_restarts = self.spec_restarts + "\n" + policy_name;
         }
         self.spec_count = self.spec_count + 1;
     }
@@ -115,14 +116,17 @@ locus Supervisor {
         }
 
     // lookup_restart(name) — find a child's restart policy in the
-    // spec table. Returns "permanent" if the child wasn't registered
-    // (matches the Erlang default for unregistered children, which
-    // is the safe restart-everything posture).
-    /// Find a child's restart policy in the spec table; "permanent" if the
+    // spec table. Returns RestartPolicy::Permanent if the child wasn't
+    // registered (matches the Erlang default for unregistered children,
+    // which is the safe restart-everything posture).
+    //
+    // The spec table stores the policy as its wire name; parse back to
+    // the enum so an unreadable entry degrades to Permanent.
+    /// Find a child's restart policy in the spec table; Permanent if the
     /// child wasn't registered.
-    fn lookup_restart(child_name: String) -> String {
+    fn lookup_restart(child_name: String) -> RestartPolicy {
         if self.spec_count == 0 {
-            return "permanent";
+            return RestartPolicy::Permanent;
         }
         // Walk spec_names / spec_restarts in lockstep. Lines are
         // separated by '\n'; each list has exactly spec_count entries.
@@ -144,13 +148,14 @@ locus Supervisor {
             }
             let this_name = names[name_start..name_end];
             if this_name == child_name {
-                return rests[rest_start..rest_end];
+                let stored = rests[rest_start..rest_end];
+                return RestartPolicy::parse(stored) or RestartPolicy::Permanent;
             }
             name_start = name_end + 1;
             rest_start = rest_end + 1;
             i = i + 1;
         }
-        return "permanent";
+        return RestartPolicy::Permanent;
     }
 
     // intensity_check — Erlang-style restart-intensity gate.
@@ -197,43 +202,42 @@ locus Supervisor {
     // kind and the child's ChildSpec.
     //
     // ChildSpec.restart filters the response BEFORE the strategy:
-    //   "temporary"  — never restart; absorb (return without action).
-    //   "transient"  — only restart on ClosureViolation. Since
-    //                  on_failure for v1 ONLY runs on ClosureViolation
-    //                  (clean dissolves never invoke on_failure per
-    //                  F.11), this currently equals "permanent". The
-    //                  branch is documented and tagged TODO for the
-    //                  day Hale adds a clean-exit failure type.
-    //   "permanent"  — restart per strategy (default).
+    //   Temporary   — never restart; absorb (return without action).
+    //   Transient   — only restart on ClosureViolation. Since
+    //                 on_failure for v1 ONLY runs on ClosureViolation
+    //                 (clean dissolves never invoke on_failure per
+    //                 F.11), this currently equals Permanent. The
+    //                 branch is documented and tagged TODO for the
+    //                 day Hale adds a clean-exit failure type.
+    //   Permanent   — restart per strategy (default).
     //
-    // Then the strategy kind:
-    //   "one_for_one"  — restart(c).
-    //   "rest_for_one" — restart(c); the runtime cap-2 also limits
-    //                    siblings restartability per spec/semantics.md
-    //                    § restart(). TODO: needs sibling iter; see
-    //                    FRICTION.log.
-    //   "one_for_all"  — restart every child via self.children iter.
-    //                    TODO: needs verified runtime support for
-    //                    restart(c) where c flows from self.children;
-    //                    see FRICTION.log.
-    //   "escalate"     — bubble(err) immediately.
+    // Then the strategy (SupStrategy):
+    //   OneForOne   — restart(c).
+    //   RestForOne  — restart(c); the runtime cap-2 also limits
+    //                 siblings restartability per spec/semantics.md
+    //                 § restart(). TODO: needs sibling iter; see
+    //                 FRICTION.log.
+    //   OneForAll   — restart every child via self.children iter.
+    //                 TODO: needs verified runtime support for
+    //                 restart(c) where c flows from self.children;
+    //                 see FRICTION.log.
     //
     // Intensity gate: if the current window's restart_count exceeds
     // max_restarts, bubble(err) regardless of strategy.
     // Strategy dispatcher: filters by the child's ChildSpec policy
-    // ("temporary" absorbs; else intensity-gated) then dispatches per
-    // strategy.kind (one_for_one / rest_for_one / one_for_all / escalate).
+    // (Temporary absorbs; else intensity-gated) then dispatches per
+    // strategy (OneForOne / RestForOne / OneForAll).
     on_failure(c: Worker, err: ClosureViolation) {
         let policy = self.lookup_restart(c.name);
 
-        // ChildSpec filter: "temporary" never restarts; absorb.
+        // ChildSpec filter: Temporary never restarts; absorb.
         // Recovery primitives are statement-level (per
         // spec/grammar.ebnf § 14); skipping all of them is the
         // absorb action. `return` is forbidden inside on_failure
         // bodies (lifecycle methods reject return per
         // spec/styleguide.md § Current language gaps), so we
         // chain the cases through if/else.
-        if policy == "temporary" {
+        if policy == RestartPolicy::Temporary {
             println("supervisor: child=", c.name,
                 " policy=temporary; absorbing closure=", err.closure);
         } else {
@@ -254,47 +258,39 @@ locus Supervisor {
     // Each branch fires its recovery primitive (or absorbs); no
     // explicit return is required because `restart()` / `bubble()`
     // are divergent at the language level (Never type).
-    /// Chained if/else dispatch on strategy.kind, firing restart(c) / bubble(err)
-    /// (divergent at the language level, so no explicit return is needed).
+    /// Chained if/else dispatch on `self.strategy`, firing restart(c) /
+    /// bubble(err) (divergent at the language level, so no explicit return
+    /// is needed).
     fn route_by_strategy(c: Worker, err: ClosureViolation) {
-        let kind = self.strategy.kind;
+        let strategy = self.strategy;
 
-        if kind == "escalate" {
-            println("supervisor: strategy=escalate; bubbling closure=",
-                err.closure, " from child=", c.name);
-            bubble(err);
+        if strategy == SupStrategy::OneForOne {
+            println("supervisor: one_for_one restart child=", c.name,
+                " (last_error=", c.last_error, ")");
+            restart(c);
         } else {
-            if kind == "one_for_one" {
-                println("supervisor: one_for_one restart child=", c.name,
-                    " (last_error=", c.last_error, ")");
+            if strategy == SupStrategy::RestForOne {
+                // TODO: needs sibling iteration that supports
+                // recovery ops on each child (untested in v1
+                // fixtures). For now we restart only the failed
+                // child; the spec is documented and exercised by
+                // example/one-for-one. See FRICTION.log.
+                println("supervisor: rest_for_one (degraded — restarting only c=",
+                    c.name, "); see FRICTION.log");
                 restart(c);
             } else {
-                if kind == "rest_for_one" {
-                    // TODO: needs sibling iteration that supports
-                    // recovery ops on each child (untested in v1
-                    // fixtures). For now we restart only the failed
-                    // child; the spec is documented and exercised by
-                    // example/one-for-one. See FRICTION.log.
-                    println("supervisor: rest_for_one (degraded — restarting only c=",
+                if strategy == SupStrategy::OneForAll {
+                    // TODO: needs `for sib in self.children {
+                    // restart(sib); }` — untested in v1 fixture
+                    // set. Degraded to one_for_one semantics with
+                    // a friction note. See FRICTION.log.
+                    println("supervisor: one_for_all (degraded — restarting only c=",
                         c.name, "); see FRICTION.log");
                     restart(c);
                 } else {
-                    if kind == "one_for_all" {
-                        // TODO: needs `for sib in self.children {
-                        // restart(sib); }` — untested in v1 fixture
-                        // set. Degraded to one_for_one semantics with
-                        // a friction note. See FRICTION.log.
-                        println("supervisor: one_for_all (degraded — restarting only c=",
-                            c.name, "); see FRICTION.log");
-                        restart(c);
-                    } else {
-                        // Unknown strategy.kind — defensive default:
-                        // bubble so the problem surfaces rather than
-                        // silently absorbing.
-                        println("supervisor: unknown strategy kind=", kind,
-                            "; bubbling");
-                        bubble(err);
-                    }
+                    println("supervisor: unknown strategy=",
+                        SupStrategy::name(strategy), "; bubbling");
+                    bubble(err);
                 }
             }
         }

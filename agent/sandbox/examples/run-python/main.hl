@@ -26,7 +26,7 @@ locus RunPython {
         let sb = sandbox::Sandbox {
             runtime: "python3",
             timeout: 5s,
-            memory_limit_mb: 256,
+            memory_limit: 256MiB,
         };
 
         // Inline-snippet path. The fallible method surfaces
@@ -47,7 +47,8 @@ locus RunPython {
     // exit_code = -1 so the caller can detect "we recovered
     // from an error" without re-inspecting err.
     fn report(e: sandbox::SandboxError) -> sandbox::SandboxResult {
-        println("run-python: ", e.kind, ": ", e.detail);
+        println("run-python: ", sandbox::SandboxErrKind::name(e.kind),
+            ": ", e.detail);
         return sandbox::SandboxResult {
             exit_code: -1,
             stdout: "",

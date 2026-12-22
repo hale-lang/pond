@@ -22,14 +22,16 @@ fn js_err_code(reply: String) -> Int {
 // The API's refusal in `reply` (`detail` from js_error_of), with its
 // err_code, said in the client's `last_error` too.
 fn js_refused(c: NatsClient, detail: String, reply: String) -> NatsError {
-    let e = c.fail_with("jetstream", detail);
+    let e = c.fail_with(NatsErrKind::Jetstream, detail);
     return NatsError { kind: e.kind, detail: e.detail, code: js_err_code(reply) };
 }
 
 // A request nobody answered, said in JetStream's terms (and in the
 // client's `last_error`, like every failure here).
 fn no_responder_is(c: NatsClient, e: NatsError, what: String) -> NatsError {
-    if e.kind == "no_responders" { return c.fail_with("jetstream", what); }
+    if e.kind == NatsErrKind::NoResponders {
+        return c.fail_with(NatsErrKind::Jetstream, what);
+    }
     return e;
 }
 
@@ -68,7 +70,8 @@ fn js_stream_create_with(c: NatsClient, spec: StreamSpec) fallible(NatsError) {
 /// Give stream `spec.name` the settings in `spec`, all of them: a
 /// setting left at its default goes back to the default. Its messages
 /// stay. The server refuses some changes (`storage`, and `retention`
-/// to or from "workqueue"), and `allow_msg_ttl` once on stays on.
+/// to or from `Retention::WorkQueue`), and `allow_msg_ttl` once on stays
+/// on.
 fn js_stream_update(c: NatsClient, spec: StreamSpec) fallible(NatsError) {
     let r = js_call(c, "$JS.API.STREAM.UPDATE." + spec.name, stream_config_body(spec)) or raise;
 }
@@ -89,17 +92,17 @@ fn stream_config_body(spec: StreamSpec) -> String {
         if len(one) > 0 { b.string_value(one); }
     }
     b.end_array();
-    if len(spec.retention) > 0 && spec.retention != "limits" {
-        b.string_field("retention", spec.retention);
+    if spec.retention != Retention::Limits {
+        b.string_field("retention", retention_api(spec.retention));
     }
-    b.string_field("storage", if len(spec.storage) > 0 { spec.storage } else { "file" });
+    b.string_field("storage", Storage::name(spec.storage));
     if spec.max_age > 0ns { b.int_field("max_age", spec.max_age / 1ms * 1000000); }
     if spec.max_msgs > 0 { b.int_field("max_msgs", spec.max_msgs); }
-    if spec.max_bytes > 0 { b.int_field("max_bytes", spec.max_bytes); }
+    if spec.max_bytes > 0B { b.int_field("max_bytes", spec.max_bytes / 1B); }
     if spec.max_msgs_per_subject > 0 {
         b.int_field("max_msgs_per_subject", spec.max_msgs_per_subject);
     }
-    if len(spec.discard) > 0 && spec.discard != "old" { b.string_field("discard", spec.discard); }
+    if spec.discard != Discard::Old { b.string_field("discard", Discard::name(spec.discard)); }
     if spec.discard_new_per_subject { b.bool_field("discard_new_per_subject", true); }
     if spec.duplicate_window > 0ns {
         b.int_field("duplicate_window", spec.duplicate_window / 1ms * 1000000);
@@ -137,10 +140,13 @@ fn consumer_create_body(stream: String, spec: ConsumerSpec) -> String {
     b.begin_object_field("config");
     b.string_field("durable_name", spec.durable);
     b.string_field("ack_policy", "explicit");
-    let deliver = if len(spec.deliver) > 0 { spec.deliver } else { "all" };
-    b.string_field("deliver_policy", deliver);
-    if deliver == "by_start_sequence" { b.int_field("opt_start_seq", spec.start_seq); }
-    if deliver == "by_start_time" { b.string_field("opt_start_time", spec.start_time); }
+    b.string_field("deliver_policy", DeliverPolicy::name(spec.deliver));
+    if spec.deliver == DeliverPolicy::ByStartSequence {
+        b.int_field("opt_start_seq", spec.start_seq);
+    }
+    if spec.deliver == DeliverPolicy::ByStartTime {
+        b.string_field("opt_start_time", spec.start_time);
+    }
     if len(spec.filter) > 0 { b.string_field("filter_subject", spec.filter); }
     if spec.ack_wait > 0ns { b.int_field("ack_wait", spec.ack_wait / 1ms * 1000000); }
     if spec.max_ack_pending > 0 { b.int_field("max_ack_pending", spec.max_ack_pending); }
@@ -151,7 +157,7 @@ fn consumer_create_body(stream: String, spec: ConsumerSpec) -> String {
 }
 
 /// Publish `data` on `subject` and wait for the stream to store it.
-/// Fails with kind "jetstream" when no stream takes the subject.
+/// Fails with `NatsErrKind::Jetstream` when no stream takes the subject.
 fn js_publish(c: NatsClient, subject: String, data: Bytes) -> PubAck fallible(NatsError) {
     return js_publish_id(c, subject, "", data) or raise;
 }
@@ -174,7 +180,7 @@ fn js_publish_id(
 /// none): `Nats-Msg-Id` (see js_publish_id), `Nats-TTL` (this message's
 /// age, "30s" or a number of seconds, on a stream that allows it), the
 /// `Nats-Expected-*` preconditions, or any header of the caller's own.
-/// A refusal fails with kind "jetstream" and the API's `code` (10077:
+/// A refusal fails with `NatsErrKind::Jetstream` and the API's `code` (10077:
 /// the subject is at its `max_msgs_per_subject` and the stream discards
 /// new).
 fn js_publish_headers(
@@ -199,7 +205,7 @@ fn js_publish_headers(
 }
 
 /// The next message for pull consumer `consumer` on `stream`, waiting
-/// up to `wait` for one to arrive. Fails with kind "no_messages"
+/// up to `wait` for one to arrive. Fails with `NatsErrKind::NoMessages`
 /// when none did; the message stays unacknowledged until `js_ack`, and
 /// comes again after the consumer's ack wait if it never is.
 fn js_next(
@@ -216,9 +222,9 @@ fn js_next(
     ) or raise;
     let status = header_status(msg.headers);
     if std::str::starts_with(status, "404") || std::str::starts_with(status, "408") {
-        fail c.fail_with("no_messages", status);
+        fail c.fail_with(NatsErrKind::NoMessages, status);
     }
-    if len(status) > 0 { fail c.fail_with("jetstream", status); }
+    if len(status) > 0 { fail c.fail_with(NatsErrKind::Jetstream, status); }
     return msg;
 }
 
@@ -226,7 +232,10 @@ fn js_next(
 /// deliver it again.
 fn js_ack(c: NatsClient, m: NatsMsg) fallible(NatsError) {
     if len(m.reply) == 0 {
-        fail c.fail_with("jetstream", "not a JetStream message (no reply subject to ack on)");
+        fail c.fail_with(
+            NatsErrKind::Jetstream,
+            "not a JetStream message (no reply subject to ack on)",
+        );
     }
     c.pub_msg(m.reply, "", std::bytes::from_string("+ACK")) or raise;
 }

@@ -35,7 +35,7 @@ import "../.." as pq;
 
 fn main() {
     let host = std::env::arg_or(1, "127.0.0.1");
-    let port = std::str::parse_int(std::env::arg_or(2, "55433")) or 55433;
+    let port = pq::Port(std::str::parse_int(std::env::arg_or(2, "55433")) or 55433) or 55433;
     let user = std::env::arg_or(3, "postgres");
     let secret_name = std::env::arg_or(4, "POND_PG_PASSWORD");
     let database = std::env::arg_or(5, "postgres");
@@ -62,16 +62,16 @@ fn main() {
     let st = c.open();
     if !st.ok {
         // Clean, structured failure — no hang, no crash. A rejected
-        // password surfaces as kind "auth_failed"; a refused/failed TLS
-        // negotiation as kind "tls"; a bad sslmode as "config".
-        println("OPEN FAILED [", st.err.kind, "]: ", st.err.detail);
+        // password surfaces as kind db::DbErrKind::AuthFailed; a
+        // refused/failed TLS negotiation as Tls; a bad sslmode as Config.
+        println("OPEN FAILED [", db::DbErrKind::name(st.err.kind), "]: ", st.err.detail);
         return;
     }
-    println("OPEN OK  tls=", to_string(c.tls), " tx_status=", c.tx_status());
+    println("OPEN OK  tls=", to_string(c.tls), " tx_status=", db::TxnState::name(c.tx_status()));
 
     let rows = c.query_all(sql);
     if !rows.ok {
-        println("QUERY FAILED [", rows.err.kind, "]: ", rows.err.detail);
+        println("QUERY FAILED [", db::DbErrKind::name(rows.err.kind), "]: ", rows.err.detail);
         c.close();
         return;
     }
@@ -86,14 +86,14 @@ fn main() {
 // run the query FOUR times, so round-robin acquire visits every pooled
 // connection (each of which is a TLS handle when sslmode negotiated TLS)
 // at least once — exercising the pooled-transport threading end to end.
-fn __run_pool(host: String, port: Int, user: String, secret_name: String,
+fn __run_pool(host: String, port: pq::Port, user: String, secret_name: String,
     database: String, sql: String, sslmode: pq::SslMode) {
         let pool = pq::PgPool { host: host, port: port, user: user,
             credential: std::secret::Credential { env_var: secret_name },
             database: database, sslmode: sslmode, size: 3 };
         let st = pool.open();
         if !st.ok {
-            println("POOL OPEN FAILED [", st.err.kind, "]: ", st.err.detail);
+            println("POOL OPEN FAILED [", db::DbErrKind::name(st.err.kind), "]: ", st.err.detail);
             return;
         }
         println("POOL OPEN OK  n=", to_string(pool.n), " pool_tls=", to_string(pool.pool_tls));
@@ -102,7 +102,11 @@ fn __run_pool(host: String, port: Int, user: String, secret_name: String,
         while i < 4 {
             let rows = pool.query_all(sql);
             if !rows.ok {
-                println("POOL QUERY ", to_string(i), " FAILED [", rows.err.kind,
+                println(
+                    "POOL QUERY ",
+                    to_string(i),
+                    " FAILED [",
+                    db::DbErrKind::name(rows.err.kind),
                     "]: ", rows.err.detail);
                 pool.close();
                 return;

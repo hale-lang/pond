@@ -7,11 +7,20 @@
 import ".." as logfmt;
 
 fn main() {
+    // BatchSize is a bounded Int range (1..=10000): a plain literal
+    // inside the range is accepted, an out-of-range value is clamped
+    // at the boundary by the check.
+    let bs_lo: logfmt::BatchSize = 1;
+    let bs_hi: logfmt::BatchSize = 10000;
+    std::test::assert_eq_int(bs_lo, 1, "BatchSize lower bound");
+    std::test::assert_eq_int(bs_hi, 10000, "BatchSize upper bound");
+
     let sink = logfmt::OtlpSink {
         endpoint: "http://127.0.0.1:4318/v1/logs",
         service_name: "otlp-test",
         batch_size: 8
     };
+    std::test::assert_eq_int(sink.batch_size, 8, "batch_size param accepted");
 
     // ----- fresh sink: nothing pending, nothing posted -----
     std::test::assert_eq_int(sink.pending_event_count(), 0,

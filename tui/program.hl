@@ -12,10 +12,13 @@
 //       params { n: Int = 0; }
 //       fn init(s: tui::Screen) { }
 //       fn update(e: tui::Event, s: tui::Screen) -> Bool {
-//           if e.kind == "key" && e.key == "char" && e.ch == 113 {
+//           if e.kind == tui::EventKind::Key && e.key == "char"
+//               && e.ch == 113 {
 //               return true;                      // 'q' quits
 //           }
-//           if e.kind == "key" && e.key == "up" { self.n = self.n + 1; }
+//           if e.kind == tui::EventKind::Key && e.key == "up" {
+//               self.n = self.n + 1;
+//           }
 //           return false;
 //       }
 //       fn view(s: tui::Screen) {
@@ -41,6 +44,11 @@
 // quits. With `max_frames` bounded this makes TUI demos
 // agent-runnable in a pipe.
 
+/// Frame rate as a bounded Int: 1..=240 frames per second
+/// (`Program.fps`). One past the ceiling is a compile/parse error, not a
+/// silently slow loop.
+type Fps = Int { range: 1..=240; };
+
 /// Elm-shaped TUI app interface: `params` are the model, `update` is the
 /// message handler (return true to quit), `view` paints cells onto Screen.
 interface App {
@@ -60,8 +68,8 @@ locus Program {
         /// Required — the user's model locus satisfying App.
         app: App;
         /// Target frames per second (input poll budget = 1000ms / fps,
-        /// a native Duration).
-        fps: Int = 30;
+        /// a native Duration); `Fps` is a bounded 1..=240 Int range.
+        fps: Fps = 30;
         /// Enable SGR mouse reporting.
         mouse: Bool = false;
         /// Enter the alternate screen buffer.
@@ -103,15 +111,17 @@ locus Program {
         if budget_ms < 1 { budget_ms = 1; }
         while !self.quit {
             let e = next_event(budget_ms * 1ms);
-            if e.kind == "eof" { self.quit = true; }
-            if e.kind == "key" || e.kind == "mouse" || e.kind == "paste" {
-                if self.app.update(e, self.screen) { self.quit = true; }
-            }
+            if e.kind == EventKind::Eof { self.quit = true; }
+            if e.kind == EventKind::Key || e.kind == EventKind::Mouse
+                || e.kind == EventKind::Paste {
+                    if self.app.update(e, self.screen) { self.quit = true; }
+                }
             if !self.quit { self.check_resize(); }
             if !self.quit {
-                if self.app.update(Event { kind: "tick" }, self.screen) {
-                    self.quit = true;
-                }
+                if self.app.update(Event { kind: EventKind::Tick },
+                    self.screen) {
+                        self.quit = true;
+                    }
             }
             self.app.view(self.screen);
             self.screen.flush();
@@ -128,7 +138,7 @@ locus Program {
         // locus's own dissolve() never fires (see FRICTION.log
         // `interface-field-skips-dissolve-cascade`). Supervisor-
         // shaped apps (procpanel) stop their children here.
-        self.app.update(Event { kind: "quit" }, self.screen);
+        self.app.update(Event { kind: EventKind::Quit }, self.screen);
     }
 
     dissolve() {
@@ -150,7 +160,7 @@ locus Program {
         let h = ts.rows;
         if w != self.screen.w || h != self.screen.h {
             self.screen.resize(w, h);
-            if self.app.update(Event { kind: "resize", w: w, h: h },
+            if self.app.update(Event { kind: EventKind::Resize, w: w, h: h },
                 self.screen) {
                     self.quit = true;
                 }

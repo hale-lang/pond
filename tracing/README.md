@@ -17,7 +17,9 @@ tree, batch and export to OTLP, fan out to multiple backends, etc.
 type SpanId { id: String; }
 type Span   { id: SpanId; parent: SpanId; name: String;
               start: Duration; end: Duration; attrs: String; }
-type TraceError { kind: String; detail: String; }
+@wire_case(snake)
+type TraceErrKind = enum { None, Io, Non2xx };   // wire: "none"|"io"|"non2xx"
+type TraceError { kind: TraceErrKind; detail: String; }
 
 locus Tracer {
     params { service_name: String = "pond-tracing"; }
@@ -119,11 +121,15 @@ tr.export_otlp("http://collector:4318/v1/traces") or handle_export(err);
 
 - Success (2xx) clears the export buffer; an empty buffer is a
   no-op success.
-- `TraceError { kind: "io" }` — transport failure (the underlying
-  `std::http::HttpError` is folded into `detail`); the buffer is
-  kept, so a retry re-sends the same batch.
-- `TraceError { kind: "non_2xx" }` — the collector answered
+- `TraceError { kind: TraceErrKind::Io }` — transport failure (the
+  underlying `std::http::HttpError` is folded into `detail`); the
+  buffer is kept, so a retry re-sends the same batch.
+- `TraceError { kind: TraceErrKind::Non2xx }` — the collector answered
   outside 200..299; buffer kept.
+
+The wire spelling of `TraceErrKind` is snake_case — round-trip a
+logged tag with `trace::TraceErrKind::parse(s)` /
+`trace::TraceErrKind::name(v)`.
 
 The body is a *simplified* OTLP shape (flattened
 `{service, spans[]}` with OTLP's per-span field names) —
@@ -137,13 +143,14 @@ v1.x followup (see `FRICTION.log` "span counts and trace ids").
 
 | File | What it holds |
 |------|---------------|
-| `types.hl`  | `SpanId` + `Span` + `TraceError` shape records. |
+| `types.hl`  | `SpanId` + `Span` + `TraceError` shape records and the `TraceErrKind` wire_case enum. |
 | `tracer.hl` | `topic SpanCompleted` decl + `Tracer` locus + `__build_otlp_json` / `__raise_transport` helpers (row helpers live in `pond/_util/rowbuf`; timestamps are native `Duration` from `std::time::monotonic()`). |
 | `examples/trace-tree/main.hl` | Demo: outer span + nested inner span + tree printer subscriber. |
 
 ## Catalog placement
 
-- `SpanId`, `Span`, `TraceError` — pattern 5 (shape type).
+- `SpanId`, `Span`, `TraceError` — pattern 5 (shape type);
+  `TraceErrKind` — closed set as a `@wire_case(snake)` enum.
 - `Tracer` — pattern 3 (service locus, bus publisher, long-lived
   state-bearing).
 - `__build_otlp_json`, `__raise_transport` — pattern 6 (free fn).

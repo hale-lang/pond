@@ -4,9 +4,9 @@
 // `"in,out,act;in,out,act;..."`. These free fns are the only code
 // that knows that encoding: `parse_layer_at` walks it to build a
 // `Layer` window, `count_layers_in_meta` counts records, and
-// `canonical_activation` normalizes an activation name (an
-// unrecognized one canonicalizes to "linear" at the `add_dense`
-// boundary rather than raising).
+// `canonical_activation` parses the activation column into the closed
+// `Activation` enum (an unrecognized name canonicalizes to Linear at
+// the `add_dense` boundary rather than raising).
 
 /// Parse layer `i` out of the `in,out,act;in,out,act;...` meta_csv and
 /// return its Layer record with the weight/bias windows computed from
@@ -20,7 +20,7 @@ fn parse_layer_at(meta: String, i: Int, params_len: Int, layer_count: Int)
     let mut running_offset = 0;
     let mut found_in = 0;
     let mut found_out = 0;
-    let mut found_act = "linear";
+    let mut found_act = Activation::Linear;
 
     while idx <= i && cursor < total {
         // Find next ';' (or end).
@@ -40,7 +40,7 @@ fn parse_layer_at(meta: String, i: Int, params_len: Int, layer_count: Int)
         let parts = parse_three_csv(row);
         let in_d = std::str::parse_int(parts.first) or 0;
         let out_d = std::str::parse_int(parts.second) or 0;
-        let act = parts.third;
+        let act = canonical_activation(parts.third);
 
         if idx == i {
             found_in = in_d;
@@ -130,23 +130,8 @@ fn count_layers_in_meta(meta: String) -> Int {
     return count;
 }
 
-/// Canonicalize activation names (sigmoid/relu/tanh/linear; empty ->
-/// "linear"); unknown returns "unknown".
-fn canonical_activation(s: String) -> String {
-    if s == "sigmoid" {
-        return "sigmoid";
-    }
-    if s == "relu" {
-        return "relu";
-    }
-    if s == "tanh" {
-        return "tanh";
-    }
-    if s == "linear" {
-        return "linear";
-    }
-    if s == "" {
-        return "linear";
-    }
-    return "unknown";
+/// Parse an activation name (sigmoid/relu/tanh/linear; empty or unknown
+/// falls back to Activation::Linear) into the closed `Activation` enum.
+fn canonical_activation(s: String) -> Activation {
+    return Activation::parse(s) or Activation::Linear;
 }

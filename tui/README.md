@@ -16,10 +16,10 @@ locus Counter {
     params { n: Int = 0; }
     fn init(s: tui::Screen) { }
     fn update(e: tui::Event, s: tui::Screen) -> Bool {
-        if e.kind == "key" && e.key == "char" && e.ch == 113 {
+        if e.kind == tui::EventKind::Key && e.key == "char" && e.ch == 113 {
             return true;                       // 'q' quits
         }
-        if e.kind == "tick" { self.n = self.n + 1; }
+        if e.kind == tui::EventKind::Tick { self.n = self.n + 1; }
         return false;
     }
     fn view(s: tui::Screen) {
@@ -57,20 +57,24 @@ interface App {
 locus Program {
     params {
         app: App;                 // required
-        fps: Int = 30;            // input-poll timeout = frame budget
+        fps: Fps = 30;            // Fps = Int { range: 1..=240; }
         mouse: Bool = false;      // SGR mouse reporting
         use_alt_screen: Bool = true;
         max_frames: Int = -1;     // >= 0 bounds the run (demos/tests)
     }
 }
 
-// event.hl — one flat record, every field defaulted
+// event.hl — one flat record, every field defaulted.
+// EventKind: @wire_case(snake) enum { None, Key, Mouse, Resize, Paste,
+//   Tick, Eof, Move, Quit }; MouseBtn: @wire_case(snake) enum { None,
+//   Left, Middle, Right, ScrollUp, ScrollDown, Release, Move }
 type Event {
-    kind: String;                 // none|key|mouse|paste|tick|resize|eof|quit
+    kind: EventKind = EventKind::None;
     key: String; ch: Int; text: String;
     ctrl/alt/shift: Bool;
-    btn: String; x: Int; y: Int;  // mouse (1-based cells)
-    w: Int; h: Int;               // resize
+    btn: MouseBtn = MouseBtn::None;  // mouse (1-based cells)
+    x: Int; y: Int;
+    w: Int; h: Int;                  // resize
 }
 fn next_event(timeout: Duration) -> Event; // Program calls this for you
 
@@ -91,8 +95,10 @@ fn char_width(cp: Int) -> Int;   // 0 / 1 / 2 — generated full-Unicode table
 fn str_width(s: String) -> Int;  // display columns
 
 // widgets.hl
+type Percent = Int { range: 0..=100; };  // ProgressBar.pct
 locus Spinner      { fn tick(); fn draw(s, x, y, fg); }
-locus ProgressBar  { fn set(p); fn add(d); fn done() -> Bool;
+locus ProgressBar  { params { pct: Percent = 0; }
+                     fn set(p); fn add(d); fn done() -> Bool;
                      fn draw(s, x, y, w, fg); }
 locus List         { params { items: String; selected: Int; }  // newline-separated
                      fn handle(e); fn draw(s, x, y, w, h);
@@ -108,6 +114,20 @@ Colors use the pond/term one-Int encoding (`-1` default,
 bitmask: 1 bold, 2 dim, 4 italic, 8 underline, 16 reverse,
 32 strike.
 
+## Strong types (hale 0.55.1)
+
+| type | shape | where |
+|---|---|---|
+| `EventKind` | `@wire_case(snake)` enum `{ None, Key, Mouse, Resize, Paste, Tick, Eof, Move, Quit }` | `Event.kind`, `Program` frame loop, widget `handle` |
+| `MouseBtn` | `@wire_case(snake)` enum `{ None, Left, Middle, Right, ScrollUp, ScrollDown, Release, Move }` | `Event.btn`, the SGR mouse decoder, `List.handle` wheel scroll |
+| `Percent` | `Int { range: 0..=100; }` | `ProgressBar.pct` (set() clamps into the range) |
+| `Fps` | `Int { range: 1..=240; }` | `Program.fps` (frame budget = 1000ms / fps) |
+
+`EventKind::parse(s)` / `EventKind::name(v)` (and the same on
+`MouseBtn`) round-trip the snake wire spelling, so no bare
+discriminant String is compared anywhere — write
+`e.kind == tui::EventKind::Key`, not `e.kind == "key"`.
+
 ## The frame loop
 
 Per frame, Program delivers: at most one input event (key /
@@ -119,7 +139,7 @@ IS the frame clock), a `resize` event if the terminal changed
 
 After the loop ends — on **every** quit path (update returning
 true, stdin EOF, `max_frames`) — Program delivers one final
-`Event { kind: "quit" }` to `update`: the teardown hook.
+`Event { kind: EventKind::Quit }` to `update`: the teardown hook.
 Supervisor-shaped apps stop their children there (don't rely on
 the app locus's `dissolve()` — interface-typed fields are
 outside the F.29 cascade; see FRICTION.log).

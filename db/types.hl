@@ -23,18 +23,55 @@
 // `Rows.csv` is newline-separated rows of tab-separated columns.
 // Consumers split + parse. Same shape pond/sqlite established.
 
-/// The error value embedded in every result. `kind` empty ("") means
-/// NO error (success). Vocabulary (backend-neutral): "open_failed",
-/// "query_failed", "exec_failed", "no_row", "constraint", "busy",
-/// "io", "protocol", "unsupported". `engine_code` carries the
-/// backend-native code (SQLITE_* result code, or a postgres SQLSTATE
-/// mapped to int) for callers who branch on engine state. `detail` is
-/// the human-readable explanation for logs.
+/// Backend-neutral error vocabulary carried by `DbError.kind`.
+/// `None` means NO error (success). Wire spelling is snake_case
+/// (`DbErrKind::parse(s)` / `DbErrKind::name(v)`), so an unknown value
+/// cannot be constructed.
+@wire_case(snake)
+/// `DbError.kind`: None (success) | OpenFailed | QueryFailed |
+/// ExecFailed | NoRow | Constraint | Busy | Io | Protocol |
+/// Unsupported | StartupRejected | AuthFailed | Tls | Config.
+type DbErrKind = enum {
+    None,
+    OpenFailed,
+    QueryFailed,
+    ExecFailed,
+    NoRow,
+    Constraint,
+    Busy,
+    Io,
+    Protocol,
+    Unsupported,
+    StartupRejected,
+    AuthFailed,
+    Tls,
+    Config
+};
+
+/// The error value embedded in every result. `kind` None means
+/// NO error (success); every other `DbErrKind` names the failure
+/// class. `engine_code` carries the backend-native code (SQLITE_*
+/// result code, or a postgres SQLSTATE mapped to int) for callers
+/// who branch on engine state. `detail` is the human-readable
+/// explanation for logs.
 type DbError {
-    kind: String = "";
+    kind: DbErrKind = DbErrKind::None;
     engine_code: Int = 0;
     detail: String = "";
 }
+
+/// Which backend a driver speaks (`DbDriver.backend()`); wire spelling
+/// is snake_case (`DbBackend::parse(s)` / `DbBackend::name(v)`).
+@wire_case(snake)
+/// Driver backend identity: Postgres | Sqlite | Memory.
+type DbBackend = enum { Postgres, Sqlite, Memory };
+
+/// Transaction state a driver reports via `DbDriver.tx_status()`;
+/// `Pool` is the pool-shaped driver's state (a pool owns no single
+/// session transaction). Wire spelling is snake_case.
+@wire_case(snake)
+/// Transaction state: Idle | InTx | Aborted | Pool.
+type TxnState = enum { Idle, InTx, Aborted, Pool };
 
 /// Status — open()/close()-style result: did it work + why not.
 type Status {
@@ -53,8 +90,8 @@ type ExecResult {
 }
 
 /// Row — single-row SELECT result. `data` is tab-separated columns.
-/// `ok=false` with `err.kind="no_row"` when the query returned zero
-/// rows (callers don't get a silent empty string).
+/// `ok=false` with `err.kind = DbErrKind::NoRow` when the query
+/// returned zero rows (callers don't get a silent empty string).
 type Row {
     ok: Bool = false;
     err: DbError = DbError { };

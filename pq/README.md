@@ -68,7 +68,7 @@ exchange first where the linked OpenSSL has it, 3.5 or later, and
 dropped where it does not), `min_version` (`"1.2"` here, as before),
 `ca_file` (sslrootcert), `client_cert` / `client_key` (sslcert /
 sslkey, for a server with `clientcert=verify-ca`) and `alpn`. A failed
-handshake's error (`kind: "tls"`) says why, as the runtime does. The
+handshake's error (`db::DbErrKind::Tls`) says why, as the runtime does. The
 server picks the group. Postgres 17 and earlier offer one curve,
 `ssl_ecdh_curve` (P-256 by default), which cannot name a hybrid group;
 one set to a curve pq does not offer (P-384, say) refuses pq's default
@@ -92,7 +92,7 @@ it binds SCRAM to the TLS channel with SCRAM-SHA-256-PLUS
 
 A server certificate signed with SHA-384 or SHA-512 would need that hash
 for its binding, which hale does not expose: its exchange fails under
-`Prefer` or `Require` (`auth_failed`, "channel binding check failed";
+`Prefer` or `Require` (`db::DbErrKind::AuthFailed`, "channel binding check failed";
 `FRICTION.log § pond/pq`). That is common: an ECDSA certificate from
 Let's Encrypt (certbot's default since 2.0) is signed with SHA-384 by its
 ECDSA intermediates. So unlike libpq's, pq's `ChannelBinding::Prefer` is
@@ -106,7 +106,7 @@ throwaway CA and client certificates required.
 > including a handshake that fails *after* the server answered `'S'`
 > (TLS offered). pq's `Prefer` matches libpq on the `'N'` path (server
 > has no TLS → fall back to plaintext) but is **stricter on a post-`'S'`
-> handshake failure: it fails closed** (`kind: "tls"`) instead of
+> handshake failure: it fails closed** (`db::DbErrKind::Tls`) instead of
 > downgrading. Rationale: once the server has said `'S'`, a handshake
 > that then breaks is anomalous — the plaintext-capable path is already
 > behind us, so a fallback here would mask active MITM interference
@@ -154,31 +154,43 @@ throwaway CA and client certificates required.
 - `pq::PgConn` — a single connection. Dials in `open()`, does the
   auth handshake (trust or SCRAM), speaks the startup → query →
   terminate flow, tracks transaction state from the backend
-  `ReadyForQuery` indicator (`idle` / `in_tx` / `aborted`).
+  `ReadyForQuery` indicator as `db::TxnState` (`Idle` / `InTx` /
+  `Aborted`, reported by `tx_status() -> db::TxnState`).
   Satisfies the full `db::DbDriver` method set including
-  `begin`/`commit`/`rollback` and the parameterized `exec_params` /
-  `query_params` ($1/$2 bind via `db::Args`).
+  `begin`/`commit`/`rollback`, `backend() -> db::DbBackend::Postgres`
+  and the parameterized `exec_params` / `query_params` ($1/$2 bind via
+  `db::Args`).
 - `pq::PgPool` — a fixed-size pool of `PgConn`s with round-robin
   acquire. Satisfies `db::DbDriver` for the per-statement ops;
-  `begin`/`commit`/`rollback` are no-ops (`tx_status: "n/a (pool)"`)
-  because a transaction must pin one connection — use a `PgConn`
-  directly for transactional work. It holds the one sealed credential
-  every connection presents and reveals it once per connection.
+  `begin`/`commit`/`rollback` are no-ops (`db::DbErrKind::Unsupported`,
+  and `tx_status() -> db::TxnState::Pool`) because a transaction must
+  pin one connection — use a `PgConn` directly for transactional work.
+  It holds the one sealed credential every connection presents and
+  reveals it once per connection.
 - `pq::SslMode` (`Disable` | `Prefer` | `Require` | `VerifyFull`) and
   `pq::ChannelBinding` (`Disable` | `Prefer` | `Require`) — the two
   enums the knobs take, with `parse(s)` / `name(v)` for their wire
   spellings (`disable`/`prefer`/`require`/`verify-full` and
   `disable`/`prefer`/`require`).
+- **Strong-typed surface (hale 0.55.1)** — no bare discriminator or
+  size strings/ints remain on the connection surface: `port` is the
+  bounded `pq::Port` Int range (`1..=65535`), `PgPool.size` a
+  `pq::PoolSize` (`1..=256`), `recv_chunk` a `pq::ByteCount`
+  (`8KiB` default, divided by `1B` at the raw socket boundary), and
+  every error is a `db::DbErrKind` value (`db::DbErrKind::name(v)` for
+  the snake_case wire spelling) — an unknown kind cannot be
+  constructed. `SaslResult`'s failure classes and `is_fail_fast_kind`
+  (wire.hl) are typed the same way.
 
 ```hale
-let pool = pq::PgPool { host: "db.internal", port: 5432,
+let pool = pq::PgPool { host: "db.internal", port: 5432,   // pq::Port
                         user: "app",
                         // sealed: never read into a String here
                         credential: std::secret::Credential { env_var: "PGPASSWORD" },
                         database: "app",
-                        sslmode: pq::SslMode::Require, size: 8 };
+                        sslmode: pq::SslMode::Require, size: 8 };  // pq::PoolSize
 let st = pool.open();
-if !st.ok { /* st.err */ }
+if !st.ok { /* st.err: db::DbError{ kind: db::DbErrKind, ... } */ }
 
 let a = db::Args { };
 a.add("btc-usd"); a.add("0.1");

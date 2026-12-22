@@ -9,9 +9,11 @@ locus WsTransport {
         /// Live TLS handle for wss://, or -1 when closed.
         tls: Int = -1;
 
-        // Kernel/user RX timestamps for the TLS fast path (hale #146).
-        rx_kernel_ns: Int = 0;
-        rx_user_ns: Int = 0;
+        /// Kernel RX timestamp (SO_TIMESTAMPNS, wire-arrival) of the most
+        /// recent TLS recv; 0ns when the platform/path delivered none.
+        rx_kernel: Duration = 0ns;
+        /// User-space CLOCK_REALTIME captured at the most recent TLS recv.
+        rx_user: Duration = 0ns;
     }
 
     /// Whether a handle (TLS or TCP) is currently open.
@@ -56,8 +58,8 @@ locus WsTransport {
             // recv_into + kernel RX timestamp capture in one recvmsg;
             // the stamp reads MUST follow with no syscall between.
             let g = std::io::tls::recv_stamped_into(self.tls, buf, n);
-            self.rx_kernel_ns = std::io::tls::last_recv_kernel_ns();
-            self.rx_user_ns = std::io::tls::last_recv_user_ns();
+            self.rx_kernel = std::io::tls::last_recv_kernel_ns() * 1ns;
+            self.rx_user = std::io::tls::last_recv_user_ns() * 1ns;
             return g;
         }
         return std::io::tcp::recv_into(self.sock, buf, n);

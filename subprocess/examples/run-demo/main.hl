@@ -23,14 +23,14 @@ locus RunDemo {
     params {
         cmd: String = "/bin/echo";
         args: String = "hello-from-hale";
-        last_kind: String = "";
+        failed: Bool = false;
     }
 
     run() {
         // Convenience wrapper — the one-line common case.
         let out = sub::run_cmd(self.cmd, self.args) or self.report(err);
 
-        if self.last_kind == "" {
+        if !self.failed {
             println("run-demo: exit code = ", out.status.code);
             println("run-demo: stdout bytes = ", len(out.stdout));
             println("run-demo: stderr bytes = ", len(out.stderr));
@@ -69,8 +69,8 @@ locus RunDemo {
     // into a recoverable substitute. Records the kind so the
     // run-body can branch on it without re-inspecting err.
     fn report(e: sub::SpawnError) -> sub::Output {
-        self.last_kind = e.kind;
-        println("run-demo: ", e.kind, ": ", e.detail);
+        self.failed = true;
+        println("run-demo: ", sub::SpawnErrKind::name(e.kind), ": ", e.detail);
         return sub::Output {
             status: sub::ExitStatus { code: -1, signaled: false, signal: 0 },
             stdout: std::bytes::from_string(""),

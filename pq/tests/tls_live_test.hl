@@ -10,9 +10,10 @@
 // this file (HALE_VAULT_DIR) — or the environment, for the one the script
 // hands over as POND_PG_TLS_PASSWORD.
 import ".." as pq;
+import "../../db" as db;
 
 fn conn(
-    port: Int,
+    port: pq::Port,
     credential: std::secret::Credential,
     sslmode: pq::SslMode,
     tls: std::io::tls::Options,
@@ -34,8 +35,9 @@ fn conn(
 fn pq_only_group() -> String { return "X25519MLKEM768"; }
 
 fn main() {
-    let port = std::str::parse_int(std::env::var("POND_PG_TLS_PORT")) or 0;
-    if port == 0 { eprintln("tls_live_test: POND_PG_TLS_PORT unset, skipped"); return; }
+    let raw_port = std::str::parse_int(std::env::var("POND_PG_TLS_PORT")) or 0;
+    if raw_port == 0 { eprintln("tls_live_test: POND_PG_TLS_PORT unset, skipped"); return; }
+    let port = pq::Port(raw_port) or raise;
     let password = std::env::var("POND_PG_TLS_PASSWORD");
     let ca = std::env::var("POND_PG_TLS_CA");
     let mine = std::io::tls::Options {
@@ -90,7 +92,7 @@ fn main() {
     let wrong = conn(port, wrong_cred, pq::SslMode::VerifyFull, mine, pq::ChannelBinding::Require);
     let wst = wrong.open();
     std::test::assert(
-        !wst.ok && wst.err.kind == "auth_failed",
+        !wst.ok && wst.err.kind == db::DbErrKind::AuthFailed,
         "a wrong password, bound: " + wst.err.kind,
     );
 
@@ -137,7 +139,7 @@ fn main() {
     };
     let ast = absent.open();
     std::test::assert(
-        !ast.ok && ast.err.kind == "auth_failed",
+        !ast.ok && ast.err.kind == db::DbErrKind::AuthFailed,
         "an entry the vault lacks presents no password: auth_failed (" + ast.err.kind + ")",
     );
 
@@ -194,13 +196,13 @@ fn main() {
         pq::ChannelBinding::Disable);
     let ust = unverified.open();
     std::test::assert(
-        !ust.ok && ust.err.kind == "tls",
+        !ust.ok && ust.err.kind == db::DbErrKind::Tls,
         "a server the system store does not know: tls (" + ust.err.kind + ")",
     );
     let plain = conn(port, cred, pq::SslMode::Disable, mine, pq::ChannelBinding::Require);
     let pst = plain.open();
     std::test::assert(
-        !pst.ok && pst.err.kind == "config",
+        !pst.ok && pst.err.kind == db::DbErrKind::Config,
         "require with sslmode=disable: config (" + pst.err.kind + ")",
     );
 
@@ -224,7 +226,8 @@ fn main() {
         pqc.close();
     } else {
         std::test::assert(
-            qst.err.kind == "tls" && std::str::contains(qst.err.detail, "X25519MLKEM768"),
+            qst.err.kind == db::DbErrKind::Tls
+                && std::str::contains(qst.err.detail, "X25519MLKEM768"),
             "X25519MLKEM768 alone: negotiated, or refused naming it: " + qst.err.detail,
         );
         eprintln("tls_live_test: X25519MLKEM768 not in the linked OpenSSL: " + qst.err.detail);

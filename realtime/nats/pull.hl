@@ -12,28 +12,47 @@
 // owns to `take`, which says what it is. One connection, one loop, as
 // many pullers as consumers.
 
-/// What one message on a puller's inbox is. `kind`:
-/// - "msg": a message from the stream, in `msg`, to settle with
-///   `js_ack`, `js_nak` or `js_term` (its delivery metadata:
-///   `js_meta(msg.reply)`).
-/// - "no_messages" (404): the pull asked not to wait (`no_wait`) and
-///   the consumer had nothing.
-/// - "expired" (408): the pull's `expires` passed before its batch was
-///   full.
-/// - "conflict" (409): the server ended the pull; `status` says why
-///   ("409 Exceeded MaxWaiting", "409 Consumer Deleted", ...).
-/// - "gone" (503): nothing answered the pull: the consumer, or its
-///   stream, does not exist.
-/// - "heartbeat" (100): an idle heartbeat; the pull goes on.
-/// - "stale": a status for an earlier pull than the current one.
-/// - "status": any other status.
-/// Every kind but "msg" and "heartbeat" ends the current pull
-/// (`wants_pull` is then true). `pending`: on a status that carries
-/// `Nats-Pending-Messages` (a 408 or 409), how many of the pull's batch
-/// it did not fill, else -1. It is not the consumer's backlog
-/// (`js_consumer_info` has that).
+/// What one message on a puller's inbox is (`JsPulled.kind`). Wire
+/// spelling is snake_case (`PulledKind::parse(s)` / `PulledKind::name(v)`).
+@wire_case(snake)
+/// What arrived on a puller's inbox: None | Msg | NoMessages | Expired |
+/// Conflict | Gone | Heartbeat | Stale | Status.
+type PulledKind = enum {
+    /// Nothing has arrived yet.
+    None,
+    /// A message from the stream, in `msg`, to settle with `js_ack`,
+    /// `js_nak` or `js_term` (its delivery metadata: `js_meta(msg.reply)`).
+    Msg,
+    /// The pull asked not to wait (`no_wait`) and the consumer had
+    /// nothing (404).
+    NoMessages,
+    /// The pull's `expires` passed before its batch was full (408).
+    Expired,
+    /// The server ended the pull (409); `status` says why ("409 Exceeded
+    /// MaxWaiting", "409 Consumer Deleted", ...).
+    Conflict,
+    /// Nothing answered the pull (503): the consumer, or its stream,
+    /// does not exist.
+    Gone,
+    /// An idle heartbeat (100); the pull goes on.
+    Heartbeat,
+    /// A status for an earlier pull than the current one.
+    Stale,
+    /// Any other status.
+    Status
+};
+
+/// What one message on a puller's inbox is: its closed `PulledKind`, the
+/// stream message when `kind` is Msg, the header status line, and
+/// `pending`: on a status that carries `Nats-Pending-Messages` (a 408 or
+/// 409), how many of the pull's batch it did not fill, else -1. It is
+/// not the consumer's backlog (`js_consumer_info` has that). Every kind
+/// but Msg and Heartbeat ends the current pull (`wants_pull` is then
+/// true).
 type JsPulled {
-    kind: String = "";
+    /// What this message is: None | Msg | NoMessages | Expired |
+    /// Conflict | Gone | Heartbeat | Stale | Status.
+    kind: PulledKind = PulledKind::None;
     msg: NatsMsg = NatsMsg { };
     status: String = "";
     pending: Int = -1;
@@ -43,9 +62,9 @@ type JsPulled {
 /// (`$JS.ACK.…`). `delivered`: how many times this message has been
 /// delivered, this time included. `stream_seq`, `consumer_seq`: its
 /// sequence in the stream and in the consumer's deliveries.
-/// `timestamp_ns`: when the stream stored it, nanoseconds since the
-/// Unix epoch. `pending`: how many more messages wait for the consumer
-/// after it. `domain`: the JetStream domain, "" for none.
+/// `timestamp`: when the stream stored it. `pending`: how many more
+/// messages wait for the consumer after it. `domain`: the JetStream
+/// domain, "" for none.
 type JsMeta {
     stream: String = "";
     consumer: String = "";
@@ -53,7 +72,8 @@ type JsMeta {
     delivered: Int = 0;
     stream_seq: Int = 0;
     consumer_seq: Int = 0;
-    timestamp_ns: Int = 0;
+    /// When the stream stored the message.
+    timestamp: Time = std::time::from_nanos(0);
     pending: Int = 0;
 }
 
@@ -91,7 +111,7 @@ fn dot_count(s: String) -> Int {
 
 fn not_ack_subject(reply: String, why: String) -> NatsError {
     return NatsError {
-        kind: "jetstream",
+        kind: NatsErrKind::Jetstream,
         detail: "not a JetStream ack subject (" + why + "): " + reply,
     };
 }
@@ -99,7 +119,7 @@ fn not_ack_subject(reply: String, why: String) -> NatsError {
 /// The delivery metadata in `reply`, a JetStream message's reply
 /// subject: `$JS.ACK.<stream>.<consumer>.<delivered>.<stream seq>.<consumer seq>.<timestamp>.<pending>`,
 /// or the form with a domain and an account hash after `$JS.ACK`
-/// (domain `_` is none). Fails with kind "jetstream" on anything else.
+/// (domain `_` is none). Fails with `NatsErrKind::Jetstream` on anything else.
 fn js_meta(reply: String) -> JsMeta fallible(NatsError) {
     if !std::str::starts_with(reply, "$JS.ACK.") {
         fail not_ack_subject(reply, "no $JS.ACK prefix");
@@ -144,7 +164,7 @@ fn js_meta(reply: String) -> JsMeta fallible(NatsError) {
         delivered: delivered,
         stream_seq: sseq,
         consumer_seq: cseq,
-        timestamp_ns: ts,
+        timestamp: std::time::from_nanos(ts),
         pending: pending,
     };
 }
@@ -173,7 +193,10 @@ fn header_value(headers: String, name: String) -> String {
 
 fn settle(c: NatsClient, m: NatsMsg, word: String) fallible(NatsError) {
     if len(m.reply) == 0 {
-        fail c.fail_with("jetstream", "not a JetStream message (no reply subject to settle on)");
+        fail c.fail_with(
+            NatsErrKind::Jetstream,
+            "not a JetStream message (no reply subject to settle on)",
+        );
     }
     c.pub_msg(m.reply, "", std::bytes::from_string(word)) or raise;
 }
@@ -207,7 +230,7 @@ fn js_term(c: NatsClient, m: NatsMsg) fallible(NatsError) {
 ///     if p.wants_pull() { p.fetch(c, 4, 5s, false) or raise; }
 ///     if c.read_msg(250ms) && p.owns(c.last) {
 ///         let got = p.take(c.last);
-///         if got.kind == "msg" { ... nats::js_ack(c, got.msg) or raise; }
+///         if got.kind == nats::PulledKind::Msg { ... nats::js_ack(c, got.msg) or raise; }
 ///     }
 /// }
 /// ```
@@ -247,13 +270,14 @@ locus JsPuller {
 
     /// Ask the consumer for up to `batch` messages, and return at once.
     /// `expires` > 0ns: the server ends the pull after that long with
-    /// an "expired" status if the batch is not full. `no_wait`: the
-    /// pull takes what the consumer has, up to `batch`, and ends with
-    /// "no_messages" as soon as it has no more; with `expires` as
-    /// well, a consumer with nothing at all is waited on for up to
-    /// `expires` (then "expired"). A new fetch replaces the current pull's bookkeeping; the
-    /// earlier pull's messages are still taken, its statuses are
-    /// "stale".
+    /// a status that `take` reads as `PulledKind::Expired` if the batch
+    /// is not full. `no_wait`: the pull takes what the consumer has, up
+    /// to `batch`, and ends in `PulledKind::NoMessages` as soon as it has
+    /// no more; with `expires` as well, a consumer with nothing at all
+    /// is waited on for up to `expires` (then `PulledKind::Expired`). A
+    /// new fetch replaces the current pull's bookkeeping; the earlier
+    /// pull's messages are still taken, its statuses are
+    /// `PulledKind::Stale`.
     fn fetch(c: NatsClient, batch: Int, expires: Duration, no_wait: Bool) fallible(NatsError) {
         self.open(c) or raise;
         let n = if batch > 0 { batch } else { 1 };
@@ -292,31 +316,31 @@ locus JsPuller {
             self.refused = 0;
             self.left = self.left - 1;
             if self.left <= 0 { self.pulling = false; }
-            return JsPulled { kind: "msg", msg: m };
+            return JsPulled { kind: PulledKind::Msg, msg: m };
         }
         let pending = std::str::parse_int(header_value(m.headers, "Nats-Pending-Messages")) or - 1;
         let code = if len(status) >= 3 { status[0..3] } else { status };
         if code == "100" {
-            return JsPulled { kind: "heartbeat", status: status, pending: pending };
+            return JsPulled { kind: PulledKind::Heartbeat, status: status, pending: pending };
         }
         // a status names its pull by its reply subject, `<inbox>.<n>`
         if m.subject != self.inbox + "." + to_string(self.pull_no) {
-            return JsPulled { kind: "stale", status: status, pending: pending };
+            return JsPulled { kind: PulledKind::Stale, status: status, pending: pending };
         }
         self.pulling = false;
         if code == "503" {
             self.refused = self.refused + 1;
-            return JsPulled { kind: "gone", status: status, pending: pending };
+            return JsPulled { kind: PulledKind::Gone, status: status, pending: pending };
         }
         self.refused = 0;
         let kind = if code == "404" {
-            "no_messages"
+            PulledKind::NoMessages
         } else if code == "408" {
-            "expired"
+            PulledKind::Expired
         } else if code == "409" {
-            "conflict"
+            PulledKind::Conflict
         } else {
-            "status"
+            PulledKind::Status
         };
         return JsPulled { kind: kind, status: status, pending: pending };
     }

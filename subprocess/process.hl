@@ -120,7 +120,7 @@ locus Process {
     fn send_stdin(b: Bytes) -> () fallible(SpawnError) {
         if self.pid <= 0 {
             fail SpawnError {
-                kind: "spawn_failed",
+                kind: SpawnErrKind::SpawnFailed,
                 detail: "send_stdin: child never spawned",
                 errno: 0,
             };
@@ -142,7 +142,7 @@ locus Process {
         let _ = sig;
         if self.pid <= 0 {
             fail SpawnError {
-                kind: "spawn_failed",
+                kind: SpawnErrKind::SpawnFailed,
                 detail: "signal: child never spawned",
                 errno: 0,
             };
@@ -155,7 +155,7 @@ locus Process {
     fn wait() -> ExitStatus fallible(SpawnError) {
         if self.pid <= 0 {
             fail SpawnError {
-                kind: "spawn_failed",
+                kind: SpawnErrKind::SpawnFailed,
                 detail: "wait: child never spawned",
                 errno: 0,
             };

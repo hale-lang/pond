@@ -13,7 +13,7 @@
 //       }
 //       fn update(e: tui::Event, s: tui::Screen) -> Bool {
 //           self.files.handle(e);
-//           if e.kind == "tick" { self.spin.tick(); }
+//           if e.kind == tui::EventKind::Tick { self.spin.tick(); }
 //           return false;
 //       }
 //       fn view(s: tui::Screen) {
@@ -53,12 +53,16 @@ locus Spinner {
 
 // ---- ProgressBar ----
 
+/// Completion percentage as a bounded Int: 0..=100. Out of range is
+/// rejected at construction (`Percent(n) or ...`), never silently stored.
+type Percent = Int { range: 0..=100; };
+
 /// Progress bar widget: set/add move the percentage (0..100), done() reports
 /// completion, and draw() paints `[█████░░░░░] 50%` in width w.
 locus ProgressBar {
     params {
-        /// Completion percentage, clamped to 0..100.
-        pct: Int = 0;
+        /// Completion percentage, clamped to 0..100 at set().
+        pct: Percent = 0;
     }
 
     /// Set the percentage, clamped to 0..100.
@@ -66,7 +70,7 @@ locus ProgressBar {
         let mut v = p;
         if v < 0 { v = 0; }
         if v > 100 { v = 100; }
-        self.pct = v;
+        self.pct = Percent(v) or self.pct;
     }
 
     /// Add `d` to the percentage (clamped via set).
@@ -131,7 +135,7 @@ locus List {
     fn handle(e: Event) {
         let n = self.count();
         if n == 0 { return; }
-        if e.kind == "key" {
+        if e.kind == EventKind::Key {
             if e.key == "up" { self.selected = self.selected - 1; }
             if e.key == "down" { self.selected = self.selected + 1; }
             if e.key == "home" { self.selected = 0; }
@@ -139,9 +143,13 @@ locus List {
             if e.key == "pgup" { self.selected = self.selected - 10; }
             if e.key == "pgdn" { self.selected = self.selected + 10; }
         }
-        if e.kind == "mouse" {
-            if e.btn == "wheel_up" { self.selected = self.selected - 1; }
-            if e.btn == "wheel_down" { self.selected = self.selected + 1; }
+        if e.kind == EventKind::Mouse {
+            if e.btn == MouseBtn::ScrollUp {
+                self.selected = self.selected - 1;
+            }
+            if e.btn == MouseBtn::ScrollDown {
+                self.selected = self.selected + 1;
+            }
         }
         if self.selected < 0 { self.selected = 0; }
         if self.selected >= n { self.selected = n - 1; }
@@ -199,11 +207,11 @@ locus TextInput {
     /// drops the last scalar.
     fn handle(e: Event) {
         if !self.focus { return; }
-        if e.kind == "paste" {
+        if e.kind == EventKind::Paste {
             self.value = self.value + e.text;
             return;
         }
-        if e.kind != "key" { return; }
+        if e.kind != EventKind::Key { return; }
         if e.key == "char" && !e.ctrl && !e.alt {
             self.value = self.value + e.text;
         }

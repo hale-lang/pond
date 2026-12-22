@@ -20,10 +20,13 @@ The bare alias `logfmt` matches `pond/CONTRACTS.md` and
 ## Surface
 
 ```hale
+// Events per OTLP batch: 1..=10000 (a bounded Int range).
+type BatchSize = Int { range: 1..=10000; };
+
 locus OtlpSink {
     params { endpoint:     String;
              service_name: String = "hale-app";
-             batch_size:   Int    = 32; }
+             batch_size:   BatchSize = 32; }
 
     // std::text::Sink-shape methods (every call enqueues at INFO)
     fn write(s: String);
@@ -68,7 +71,8 @@ Severity mapping (`level` → OTLP `severityNumber` / `severityText`):
 | other | 0              | UNSPECIFIED  |
 
 Delivery semantics: a batch flushes when `pending_count` reaches
-`batch_size`, on `flush()`, and at `dissolve()`. The `last_error_*`
+`batch_size` (a `BatchSize` = `Int { range: 1..=10000 }`; out-of-range
+values are clamped at the boundary), on `flush()`, and at `dissolve()`. The `last_error_*`
 triple is reset per flush and reflects the most recent one — `""`
 means the collector answered 2xx; a `std::http::HttpError` kind
 (`"connect_failed"`, ...) means the transport failed; `"non_2xx"`

@@ -43,12 +43,12 @@
 /// themselves. `total` is the bytes consumed from the input buffer (0 means an
 /// incomplete frame, not a fault); pair with `unmask_into` to materialize the
 /// payload. On a framing error the header has `total == 0` and the
-/// fallible(WsError) carries `kind == "framing"`.
+/// fallible(WsError) carries `kind == WsErrKind::Framing`.
 type FrameHeader {
     /// FIN bit; true ends a multi-frame message.
     fin: Bool = false;
-    /// The 4-bit RFC 6455 opcode value.
-    opcode: Int = 0;
+    /// The RFC 6455 § 5.2 opcode as a value (parsed from the 4-bit wire field).
+    opcode: WsOpcode = WsOpcode::None;
     /// Total bytes consumed (header + extended length + mask + payload); 0 = incomplete.
     total: Int = 0;
     /// MASK bit; honored if a buggy peer sets it.
@@ -76,7 +76,8 @@ fn peek_header(b: Bytes, off: Int) -> FrameHeader fallible(WsError) {
     let b1 = byte_at(b, off + 1);
 
     let fin = (b0 / 128) == 1;
-    let opcode = b0 - (b0 / 16) * 16;
+    let opcode_raw = b0 - (b0 / 16) * 16;
+    let opcode = opcode_of(opcode_raw);
     let masked = (b1 / 128) == 1;
     let len7 = b1 - (b1 / 128) * 128;
 
@@ -102,7 +103,7 @@ fn peek_header(b: Bytes, off: Int) -> FrameHeader fallible(WsError) {
         let h3 = byte_at(b, off + 5);
         if h0 != 0 || h1 != 0 || h2 != 0 || h3 != 0 {
             fail WsError {
-                kind: "framing",
+                kind: WsErrKind::Framing,
                 detail: "frame larger than 2^31 bytes not supported",
             };
         }
@@ -171,12 +172,12 @@ fn unmask_into(dest: std::bytes::BytesBuilder,
 /// Serialize one client-side frame for outbound send: MASK bit always 1 with
 /// a fresh 4-byte mask derived from `mask_seed` (advance it per call). For
 /// text frames encode the payload via `std::bytes::from_string(s)` first.
-fn emit_frame(fin: Bool, opcode: Int, payload: Bytes, mask_seed: Int) -> Bytes {
+fn emit_frame(fin: Bool, opcode: WsOpcode, payload: Bytes, mask_seed: Int) -> Bytes {
     let n = len(payload);
     let bldr = std::bytes::BytesBuilder { initial_cap: n + 14 };
 
     // Byte 0: FIN bit (high) | RSV1/2/3 (0) | opcode (low 4).
-    let mut b0 = opcode;
+    let mut b0 = wire_opcode(opcode);
     if fin { b0 = b0 + 128; }
     bldr.append(std::bytes::from_int(b0));
 
@@ -234,12 +235,12 @@ fn emit_frame(fin: Bool, opcode: Int, payload: Bytes, mask_seed: Int) -> Bytes {
 /// Serialize one outbound server-to-client frame: RFC 6455 § 5.1 forbids
 /// masking, so no mask key or XOR step (same length-prefix encoding as
 /// emit_frame with the MASK bit clear).
-fn emit_server_frame(fin: Bool, opcode: Int, payload: Bytes) -> Bytes {
+fn emit_server_frame(fin: Bool, opcode: WsOpcode, payload: Bytes) -> Bytes {
     let n = len(payload);
     let bldr = std::bytes::BytesBuilder { initial_cap: n + 10 };
 
     // Byte 0: FIN bit (high) | RSV1/2/3 (0) | opcode (low 4).
-    let mut b0 = opcode;
+    let mut b0 = wire_opcode(opcode);
     if fin { b0 = b0 + 128; }
     bldr.append(std::bytes::from_int(b0));
 
@@ -285,24 +286,50 @@ fn pack_mask_key(mk0: Int, mk1: Int, mk2: Int, mk3: Int) -> Int {
     return mk0 + mk1 * 256 + mk2 * 65536 + mk3 * 16777216;
 }
 
-/// Map an RFC 6455 opcode onto the WsMessage.kind discriminator: "text",
-/// "binary", "close", "ping", "pong", or "unknown".
-fn opcode_to_kind(op: Int) -> String {
-    if op == 1 { return "text"; }
-    if op == 2 { return "binary"; }
-    if op == 8 { return "close"; }
-    if op == 9 { return "ping"; }
-    if op == 10 { return "pong"; }
-    return "unknown";
+/// Decode the 4-bit RFC 6455 § 5.2 wire opcode field into a WsOpcode value:
+/// 0x0 continuation, 0x1 text, 0x2 binary, 0x8 close, 0x9 ping, 0xA pong;
+/// any other value (reserved / undefined) decodes to `WsOpcode::Unknown`.
+fn opcode_of(raw: Int) -> WsOpcode {
+    if raw == 0 { return WsOpcode::Continuation; }
+    if raw == 1 { return WsOpcode::Text; }
+    if raw == 2 { return WsOpcode::Binary; }
+    if raw == 8 { return WsOpcode::Close; }
+    if raw == 9 { return WsOpcode::Ping; }
+    if raw == 10 { return WsOpcode::Pong; }
+    return WsOpcode::Unknown;
 }
 
-/// Inverse of opcode_to_kind for outbound sends: kind string to RFC 6455
-/// opcode (0 for an unknown kind).
-fn kind_to_opcode(kind: String) -> Int {
-    if kind == "text" { return 1; }
-    if kind == "binary" { return 2; }
-    if kind == "close" { return 8; }
-    if kind == "ping" { return 9; }
-    if kind == "pong" { return 10; }
+/// Encode a WsOpcode back to its RFC 6455 wire byte; the reserved values
+/// (`None`, `Unknown`) encode to 0.
+fn wire_opcode(op: WsOpcode) -> Int {
+    if op == WsOpcode::Continuation { return 0; }
+    if op == WsOpcode::Text { return 1; }
+    if op == WsOpcode::Binary { return 2; }
+    if op == WsOpcode::Close { return 8; }
+    if op == WsOpcode::Ping { return 9; }
+    if op == WsOpcode::Pong { return 10; }
     return 0;
+}
+
+/// Map a frame opcode onto the WsMessage.kind discriminator: Text, Binary,
+/// Close, Ping, Pong — or `WsMsgKind::None` for continuation / unknown /
+/// unset opcodes, which carry no message kind of their own.
+fn opcode_to_kind(op: WsOpcode) -> WsMsgKind {
+    if op == WsOpcode::Text { return WsMsgKind::Text; }
+    if op == WsOpcode::Binary { return WsMsgKind::Binary; }
+    if op == WsOpcode::Close { return WsMsgKind::Close; }
+    if op == WsOpcode::Ping { return WsMsgKind::Ping; }
+    if op == WsOpcode::Pong { return WsMsgKind::Pong; }
+    return WsMsgKind::None;
+}
+
+/// Inverse of opcode_to_kind for outbound sends: message kind to its RFC 6455
+/// opcode (`WsOpcode::None` for a kind with no opcode of its own).
+fn kind_to_opcode(kind: WsMsgKind) -> WsOpcode {
+    if kind == WsMsgKind::Text { return WsOpcode::Text; }
+    if kind == WsMsgKind::Binary { return WsOpcode::Binary; }
+    if kind == WsMsgKind::Close { return WsOpcode::Close; }
+    if kind == WsMsgKind::Ping { return WsOpcode::Ping; }
+    if kind == WsMsgKind::Pong { return WsOpcode::Pong; }
+    return WsOpcode::None;
 }

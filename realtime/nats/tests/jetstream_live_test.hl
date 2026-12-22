@@ -113,7 +113,11 @@ fn main() {
     nats::js_consumer_create(
         c,
         stream,
-        nats::ConsumerSpec { durable: "from2", deliver: "by_start_sequence", start_seq: 2 },
+        nats::ConsumerSpec {
+            durable: "from2",
+            deliver: nats::DeliverPolicy::ByStartSequence,
+            start_seq: 2,
+        },
     ) or discard;
     let s2 = nats::js_next(c, stream, "from2", 2s) or nats::NatsMsg { };
     std::test::assert(
@@ -123,7 +127,7 @@ fn main() {
     nats::js_consumer_create(
         c,
         stream,
-        nats::ConsumerSpec { durable: "fresh", deliver: "new" },
+        nats::ConsumerSpec { durable: "fresh", deliver: nats::DeliverPolicy::New },
     ) or discard;
     let n0 = nats::js_next(c, stream, "fresh", 300ms) or nats::NatsMsg { subject: "none" };
     std::test::assert(n0.subject == "none", "a new-only consumer skips what is stored");
@@ -153,7 +157,7 @@ fn main() {
     nats::js_consumer_create(
         c,
         stream,
-        nats::ConsumerSpec { durable: "last", deliver: "last" },
+        nats::ConsumerSpec { durable: "last", deliver: nats::DeliverPolicy::Last },
     ) or discard;
     let l = nats::js_next(c, stream, "last", 2s) or nats::NatsMsg { };
     std::test::assert(
@@ -165,7 +169,7 @@ fn main() {
         stream,
         nats::ConsumerSpec {
             durable: "since",
-            deliver: "by_start_time",
+            deliver: nats::DeliverPolicy::ByStartTime,
             start_time: "2020-01-01T00:00:00Z",
         },
     ) or discard;

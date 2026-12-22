@@ -58,7 +58,7 @@
         }
         if !self.credential.ready() {
             fail LlmError {
-                kind: "missing_api_key",
+                kind: LlmErrKind::MissingApiKey,
                 status: 0,
                 detail: "OpenAiClient: credential is not ready"
             };
@@ -99,7 +99,7 @@
         } else {
             let mut buf = SseBuffer { buf: body, done: false };
             let text_buf = std::str::builder_new();
-            let mut stop_reason = "";
+            let mut stop_reason = StopReason::Other("");
             while !buf.done {
                 let step = next_data_line(buf);
                 buf = step.remaining;
@@ -114,7 +114,7 @@
                 }
                 let sr = extract_openai_stop_reason(step.line);
                 if len(sr) > 0 {
-                    stop_reason = sr;
+                    stop_reason = __stop_reason(sr);
                 }
             }
             let resp = LlmResponse {
@@ -184,7 +184,7 @@ fn __openai_complete(
     let split = __split_http(raw);
     if split.status <= 0 {
         fail LlmError {
-            kind: "http",
+            kind: LlmErrKind::Http,
             status: 0,
             detail: "unparseable response"
         };
@@ -192,7 +192,7 @@ fn __openai_complete(
     if split.status >= 400 {
         let detail = __extract_error_detail(split.body);
         fail LlmError {
-            kind: "vendor_error",
+            kind: LlmErrKind::VendorError,
             status: split.status,
             detail: detail
         };
@@ -225,7 +225,7 @@ fn __openai_fetch_sse(
     let split = __split_http(raw);
     if split.status <= 0 {
         fail LlmError {
-            kind: "http",
+            kind: LlmErrKind::Http,
             status: 0,
             detail: "unparseable response"
         };
@@ -233,7 +233,7 @@ fn __openai_fetch_sse(
     if split.status >= 400 {
         let detail = __extract_error_detail(split.body);
         fail LlmError {
-            kind: "vendor_error",
+            kind: LlmErrKind::VendorError,
             status: split.status,
             detail: detail
         };

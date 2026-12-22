@@ -81,13 +81,15 @@ locus WsClient {
         /// the handshake-response wait in open().
         pong_timeout: Duration = 10s;
 
-        /// recv-syscall chunk size.
-        recv_chunk: Int = 4096;
+        /// recv-syscall chunk size (4KiB default); divided by 1B at the
+        /// std::io::tcp / tls recv boundary.
+        recv_chunk: ByteCount = 4KiB;
 
         // ---- internal connection state ----
 
         host: String = "";
-        port: Int = 0;
+        /// Dialled TCP port derived from `url` (0 = not parsed yet).
+        port: Port = 0;
         path: String = "";
         scheme: String = "";
 
@@ -106,7 +108,9 @@ locus WsClient {
         rx_buf: std::bytes::BytesBuilder
             = std::bytes::BytesBuilder { initial_cap: 8192 };
 
-        frag_kind: String = "";
+        /// Kind of the message currently being reassembled; None between
+        /// messages.
+        frag_kind: WsMsgKind = WsMsgKind::None;
         /// Fragment-reassembly child locus; its contents are the last delivered
         /// message's bytes (views into it stay valid until the next data frame).
         frag_buf: std::bytes::BytesBuilder
@@ -131,10 +135,10 @@ locus WsClient {
         reconnects: Int = 0;
 
         /// Kernel RX timestamp (SO_TIMESTAMPNS, wire-arrival) of the most
-        /// recent TLS recv; 0 when the platform/path delivered none.
-        rx_kernel_ns: Int = 0;
+        /// recent TLS recv; 0ns when the platform/path delivered none.
+        rx_kernel: Duration = 0ns;
         /// User-space CLOCK_REALTIME captured at the most recent TLS recv.
-        rx_user_ns: Int = 0;
+        rx_user: Duration = 0ns;
 
         /// Diagnostic sink for trace events: default emits one line per I/O
         /// event to stderr; override with NoopWsLogger to silence, or any
@@ -149,8 +153,8 @@ locus WsClient {
         expose frames_received: Int;
         expose frames_sent: Int;
         expose reconnects: Int;
-        expose rx_kernel_ns: Int;
-        expose rx_user_ns: Int;
+        expose rx_kernel: Duration;
+        expose rx_user: Duration;
     }
 
     birth() {
@@ -166,7 +170,7 @@ locus WsClient {
         self.host = parts.host;
         self.port = parts.port;
         self.path = parts.path;
-        if parts.error_kind != "" {
+        if parts.error_kind != WsErrKind::None {
             // In-place (a whole-value replace grows the arena per
             // dial; re-dials loop on reconnect).
             self.last_error.kind = parts.error_kind;
@@ -209,7 +213,7 @@ locus WsClient {
                 } else {
                     if self.max_retries >= 0 && attempt >= self.max_retries {
                         self.last_error = WsError {
-                            kind: "max_retries",
+                            kind: WsErrKind::MaxRetries,
                             detail: "exceeded max_retries",
                         };
                         keep_trying = false;
@@ -238,7 +242,7 @@ locus WsClient {
             if !self.connected {
                 if !self.auto_reconnect {
                     self.last_error = WsError {
-                        kind: "io",
+                        kind: WsErrKind::Io,
                         detail: "not connected",
                     };
                     bail = true;
@@ -264,13 +268,13 @@ locus WsClient {
                             // peer presumed dead.
                             self.awaiting_pong = false;
                             self.logger.on_event(WsLogEvent {
-                                phase: "error",
+                                phase: WsPhase::Error,
                                 detail: "pong deadline exceeded; peer presumed dead" });
                             self.close_sock();
                             self.connected = false;
                             if !self.auto_reconnect {
                                 self.last_error = WsError {
-                                    kind: "timeout",
+                                    kind: WsErrKind::Timeout,
                                     detail: "no pong within pong_timeout",
                                 };
                                 bail = true;
@@ -281,7 +285,7 @@ locus WsClient {
                             // give the peer pong_timeout to answer.
                             self.awaiting_pong = true;
                             let empty = std::bytes::from_string("");
-                            self.send_frame_internal(9, empty) or discard;
+                            self.send_frame_internal(WsOpcode::Ping, empty) or discard;
                             self.set_recv_deadline(self.pong_timeout);
                         }
                     } else if got <= 0 {
@@ -290,7 +294,7 @@ locus WsClient {
                         self.connected = false;
                         if !self.auto_reconnect {
                             self.last_error = WsError {
-                                kind: "io",
+                                kind: WsErrKind::Io,
                                 detail: "connection lost",
                             };
                             bail = true;
@@ -306,7 +310,7 @@ locus WsClient {
                     self.connected = false;
                     if !self.auto_reconnect {
                         self.last_error = WsError {
-                            kind: "close",
+                            kind: WsErrKind::Close,
                             detail: "peer initiated close",
                         };
                         bail = true;
@@ -330,8 +334,8 @@ locus WsClient {
         // Clear any stale "framing" error from a prior peel so we
         // can detect a fresh one. Other kinds (io/close/max_retries)
         // are set elsewhere by the read_msg outer loop.
-        if self.last_error.kind == "framing" {
-            self.last_error = WsError { kind: "", detail: "" };
+        if self.last_error.kind == WsErrKind::Framing {
+            self.last_error = WsError { kind: WsErrKind::None, detail: "" };
         }
 
         // Zero-copy view of rx_buf for peek_header — F.30 5a
@@ -343,7 +347,7 @@ locus WsClient {
         let view = self.rx_buf.view();
         let hdr = peek_header(view, 0)
         or self.framing_fail_hdr(err);
-        if self.last_error.kind == "framing" {
+        if self.last_error.kind == WsErrKind::Framing {
             return 5;
         }
         if hdr.total == 0 {
@@ -352,19 +356,19 @@ locus WsClient {
 
         self.frames_received = self.frames_received + 1;
         self.logger.on_event(WsLogEvent {
-            phase: "frame", detail: "inbound",
-            bytes: hdr.payload_len, op: hdr.opcode });
+            phase: WsPhase::Frame, detail: "inbound",
+            bytes: hdr.payload_len * 1B, op: hdr.opcode });
 
         // Route by opcode. unmask_into reads `view` and writes
         // into a caller-owned destination builder — no per-frame
         // bldr.finish() / from_int(byte) churn against
         // g_bus_payload_arena.
-        if hdr.opcode == 8 {
+        if hdr.opcode == WsOpcode::Close {
             // Close — discard the payload, signal close to caller.
             self.rx_buf.shift_front(hdr.total);
             return 4;
         }
-        if hdr.opcode == 9 {
+        if hdr.opcode == WsOpcode::Ping {
             // Ping — unmask into scratch_buf, echo as pong, clear.
             unmask_into(self.scratch_buf, view,
                 hdr.payload_off, hdr.payload_len,
@@ -374,17 +378,17 @@ locus WsClient {
             // Ping reply is best-effort on the inbound control path:
             // try_peel_one is not a user-called send, so a failed
             // pong is dropped here rather than bubbled to the owner.
-            self.send_frame_internal(10, self.scratch_buf.view()) or discard;
+            self.send_frame_internal(WsOpcode::Pong, self.scratch_buf.view()) or discard;
             self.scratch_buf.clear();
             return 1;
         }
-        if hdr.opcode == 10 {
+        if hdr.opcode == WsOpcode::Pong {
             // Pong — discard. No need to materialize the payload.
             self.rx_buf.shift_front(hdr.total);
             return 1;
         }
 
-        // Data frame: continuation (opcode 0) or new (1 text / 2 binary).
+        // Data frame: continuation or new (text / binary).
         //
         // **Deferred clear.** A previous FIN parked
         // last_message.bytes as a view into frag_buf — we delayed
@@ -394,7 +398,7 @@ locus WsClient {
         // the first data frame after the previous FIN; from this
         // point forward the old view is invalidated (caller has
         // had a full read_msg return to consume).
-        if hdr.opcode == 0 {
+        if hdr.opcode == WsOpcode::Continuation {
             unmask_into(self.frag_buf, view,
                 hdr.payload_off, hdr.payload_len,
                 hdr.masked, hdr.mk0, hdr.mk1, hdr.mk2, hdr.mk3);
@@ -427,7 +431,7 @@ locus WsClient {
             }
             self.last_message.text = self.frag_buf.text_view();
             self.last_message.bytes = self.frag_buf.view();
-            self.frag_kind = "";
+            self.frag_kind = WsMsgKind::None;
             return 3;
         }
         return 2;
@@ -435,27 +439,29 @@ locus WsClient {
 
     // ===== outbound send surface =====
 
-    /// Emit a text frame; fails WsError (kind "io") when not connected.
+    /// Emit a text frame; fails WsError (kind WsErrKind::Io) when not
+    /// connected.
     fn send_text(s: String) -> () fallible(WsError) {
         if !self.connected {
             fail WsError {
-                kind: "io",
+                kind: WsErrKind::Io,
                 detail: "not connected",
             };
         }
         let payload = std::bytes::from_string(s);
-        self.send_frame_internal(1, payload) or raise;
+        self.send_frame_internal(WsOpcode::Text, payload) or raise;
     }
 
-    /// Emit a binary frame; fails WsError (kind "io") when not connected.
+    /// Emit a binary frame; fails WsError (kind WsErrKind::Io) when not
+    /// connected.
     fn send_bytes(b: Bytes) -> () fallible(WsError) {
         if !self.connected {
             fail WsError {
-                kind: "io",
+                kind: WsErrKind::Io,
                 detail: "not connected",
             };
         }
-        self.send_frame_internal(2, b) or raise;
+        self.send_frame_internal(WsOpcode::Binary, b) or raise;
     }
 
     /// Send a graceful close frame (best-effort) and tear down the socket;
@@ -463,7 +469,7 @@ locus WsClient {
     fn close() -> () fallible(WsError) {
         let empty = std::bytes::from_string("");
         if self.connected {
-            self.send_frame_internal(8, empty) or discard;
+            self.send_frame_internal(WsOpcode::Close, empty) or discard;
         }
         self.close_sock();
         self.connected = false;
@@ -471,20 +477,20 @@ locus WsClient {
 
     // ===== internal helpers =====
 
-    /// Mask + write one frame on the wire; fails WsError (kind "io") on a
-    /// failed write.
-    fn send_frame_internal(opcode: Int, payload: Bytes) -> () fallible(WsError) {
+    /// Mask + write one frame on the wire; fails WsError (kind WsErrKind::Io)
+    /// on a failed write.
+    fn send_frame_internal(opcode: WsOpcode, payload: Bytes) -> () fallible(WsError) {
         let frame = emit_frame(true, opcode, payload, self.next_mask_seed());
         let n = self.write_all(frame);
         if n < 0 {
             self.logger.on_event(WsLogEvent {
-                phase: "error", detail: "send failed", op: opcode });
-            fail WsError { kind: "io", detail: "send failed" };
+                phase: WsPhase::Error, detail: "send failed", op: opcode });
+            fail WsError { kind: WsErrKind::Io, detail: "send failed" };
         }
         self.frames_sent = self.frames_sent + 1;
         self.logger.on_event(WsLogEvent {
-            phase: "send", detail: "frame written",
-            bytes: len(payload), op: opcode });
+            phase: WsPhase::Send, detail: "frame written",
+            bytes: len(payload) * 1B, op: opcode });
     }
 
     /// Fresh 32-bit mask key per outbound frame from 4 CSPRNG bytes
@@ -522,25 +528,26 @@ locus WsClient {
         // #146) inside the same breath as the recvmsg — the
         // thread-locals are errno-style and any later syscall
         // clobbers them. Copy them onto the exposed fields here.
-        let got = self.io.recv_into(self.rx_buf, self.recv_chunk);
-        self.rx_kernel_ns = self.io.rx_kernel_ns;
-        self.rx_user_ns = self.io.rx_user_ns;
+        let got = self.io.recv_into(self.rx_buf, self.recv_chunk / 1B);
+        self.rx_kernel = self.io.rx_kernel;
+        self.rx_user = self.io.rx_user;
         if got > 0 {
             self.logger.on_event(WsLogEvent {
-                phase: "recv", detail: "bytes from socket", bytes: got });
+                phase: WsPhase::Recv, detail: "bytes from socket",
+                bytes: got * 1B });
             if self.awaiting_pong {
                 self.awaiting_pong = false;
                 self.set_recv_deadline(self.ping_interval);
             }
         } else if got == 0 {
             self.logger.on_event(WsLogEvent {
-                phase: "recv", detail: "eof or empty" });
+                phase: WsPhase::Recv, detail: "eof or empty" });
         } else if got == -2 {
             self.logger.on_event(WsLogEvent {
-                phase: "recv", detail: "recv deadline fired" });
+                phase: WsPhase::Recv, detail: "recv deadline fired" });
         } else {
             self.logger.on_event(WsLogEvent {
-                phase: "error", detail: "recv_into negative" });
+                phase: WsPhase::Error, detail: "recv_into negative" });
         }
         return got;
     }
@@ -554,17 +561,17 @@ locus WsClient {
         if self.scheme == "" {
             // url malformed (reparse_url set last_error). Nothing to dial.
             self.logger.on_event(WsLogEvent {
-                phase: "error", detail: "url parse failed" });
+                phase: WsPhase::Error, detail: "url parse failed" });
             return false;
         }
         self.logger.on_event(WsLogEvent {
-            phase: "dial", detail: self.host });
+            phase: WsPhase::Dial, detail: self.host });
         if self.scheme == "wss" {
             let h = std::io::tls::connect_with(self.host, self.port, self.tls_options)
             or self.io_substitute_int(err);
             if h < 0 {
                 self.logger.on_event(WsLogEvent {
-                    phase: "error", detail: "tls connect failed" });
+                    phase: WsPhase::Error, detail: "tls connect failed" });
                 return false;
             }
             self.io.adopt_tls(h);
@@ -576,18 +583,18 @@ locus WsClient {
             std::io::tls::set_nodelay(h, true) or discard;
             std::io::tls::set_rx_timestamps(h, true) or discard;
             self.logger.on_event(WsLogEvent {
-                phase: "tls", detail: "handshake ok" });
+                phase: WsPhase::Tls, detail: "handshake ok" });
         } else {
             let h = std::io::tcp::connect(self.host, self.port)
             or self.io_substitute_int(err);
             if h < 0 {
                 self.logger.on_event(WsLogEvent {
-                    phase: "error", detail: "tcp connect failed" });
+                    phase: WsPhase::Error, detail: "tcp connect failed" });
                 return false;
             }
             self.io.adopt_tcp(h);
             self.logger.on_event(WsLogEvent {
-                phase: "dial", detail: "tcp connect ok" });
+                phase: WsPhase::Dial, detail: "tcp connect ok" });
         }
 
         // Bound the handshake-response wait: a server that accepts
@@ -602,11 +609,11 @@ locus WsClient {
         let key_raw = std::os::getrandom(16) or std::bytes::from_string("");
         if len(key_raw) != 16 {
             self.last_error = WsError {
-                kind: "io",
+                kind: WsErrKind::Io,
                 detail: "getrandom failed for Sec-WebSocket-Key",
             };
             self.logger.on_event(WsLogEvent {
-                phase: "error", detail: "getrandom failed" });
+                phase: WsPhase::Error, detail: "getrandom failed" });
             self.close_sock();
             return false;
         }
@@ -616,13 +623,14 @@ locus WsClient {
         let req = build_request(self.host, self.path, self.ws_key, self.extra_headers);
         let wrote = self.write_all(req);
         if wrote < 0 {
-            self.last_error = WsError { kind: "io", detail: "handshake send failed" };
+            self.last_error = WsError { kind: WsErrKind::Io, detail: "handshake send failed" };
             self.logger.on_event(WsLogEvent {
-                phase: "error", detail: "handshake send failed" });
+                phase: WsPhase::Error, detail: "handshake send failed" });
             return false;
         }
         self.logger.on_event(WsLogEvent {
-            phase: "handshake", detail: "request sent", bytes: wrote });
+            phase: WsPhase::Handshake, detail: "request sent",
+            bytes: wrote * 1B });
 
         // One-time handshake recv: accumulate into rx_buf directly
         // (any leftover post-parse becomes the first bytes of the
@@ -636,11 +644,11 @@ locus WsClient {
                 // Recv deadline fired mid-handshake: server
                 // accepted but never finished the upgrade.
                 self.last_error = WsError {
-                    kind: "timeout",
+                    kind: WsErrKind::Timeout,
                     detail: "no handshake response within pong_timeout",
                 };
                 self.logger.on_event(WsLogEvent {
-                    phase: "error", detail: "handshake response timed out" });
+                    phase: WsPhase::Error, detail: "handshake response timed out" });
                 self.close_sock();
                 return false;
             }
@@ -650,15 +658,15 @@ locus WsClient {
                 let view = self.rx_buf.view();
                 let consumed = parse_response(view, expected_accept)
                 or self.handshake_fail(err);
-                if self.last_error.kind == "handshake" {
+                if self.last_error.kind == WsErrKind::Handshake {
                     self.logger.on_event(WsLogEvent {
-                        phase: "error", detail: self.last_error.detail });
+                        phase: WsPhase::Error, detail: self.last_error.detail });
                     return false;
                 }
                 if consumed > 0 {
                     self.logger.on_event(WsLogEvent {
-                        phase: "handshake", detail: "response ok",
-                        bytes: consumed });
+                        phase: WsPhase::Handshake, detail: "response ok",
+                        bytes: consumed * 1B });
                     // Drop the consumed handshake bytes off the
                     // front; remaining bytes are the first inbound
                     // frame data.
@@ -669,9 +677,9 @@ locus WsClient {
                 }
             }
         }
-        self.last_error = WsError { kind: "handshake", detail: "response truncated" };
+        self.last_error = WsError { kind: WsErrKind::Handshake, detail: "response truncated" };
         self.logger.on_event(WsLogEvent {
-            phase: "error", detail: "handshake response truncated" });
+            phase: WsPhase::Error, detail: "handshake response truncated" });
         return false;
     }
 
@@ -680,7 +688,7 @@ locus WsClient {
         let was_open = self.io.close();
         if was_open {
             self.logger.on_event(WsLogEvent {
-                phase: "close", detail: "socket closed" });
+                phase: WsPhase::Close, detail: "socket closed" });
         }
     }
 
@@ -691,23 +699,24 @@ locus WsClient {
     // mutate last_error in place instead of replacing the
     // struct (the whole-value replace is the per-iteration
     // arena-growth shape the default-on alloc warning flags).
-    /// Error-check handler: set last_error kind "io" and return -1.
+    /// Error-check handler: set last_error kind WsErrKind::Io and return -1.
     fn io_substitute_int(_e: IoError) -> Int {
-        self.last_error.kind = "io";
+        self.last_error.kind = WsErrKind::Io;
         self.last_error.detail = "io failure";
         return -1;
     }
 
-    /// Error-check handler: set last_error kind "io" and return empty bytes.
+    /// Error-check handler: set last_error kind WsErrKind::Io and return empty
+    /// bytes.
     fn io_substitute_bytes(_e: IoError) -> Bytes {
-        self.last_error.kind = "io";
+        self.last_error.kind = WsErrKind::Io;
         self.last_error.detail = "io failure";
         return std::bytes::from_string("");
     }
 
     /// Error-check handler: record a handshake failure on last_error, return -1.
     fn handshake_fail(e: WsError) -> Int {
-        self.last_error.kind = "handshake";
+        self.last_error.kind = WsErrKind::Handshake;
         self.last_error.detail = e.detail;
         return -1;
     }
@@ -715,7 +724,7 @@ locus WsClient {
     /// Error-check handler: record a framing error on last_error, return an
     /// empty FrameHeader.
     fn framing_fail_hdr(e: WsError) -> FrameHeader {
-        self.last_error.kind = "framing";
+        self.last_error.kind = WsErrKind::Framing;
         self.last_error.detail = e.detail;
         return FrameHeader { };
     }
@@ -723,31 +732,36 @@ locus WsClient {
 
 // ===== free fns (pattern 6) =====
 
-/// What `parse_url` returns: scheme/host/port/path plus `error_kind` (non-empty
-/// when the URL was malformed).
+/// What `parse_url` returns: scheme/host/port/path plus `error_kind`
+/// (`WsErrKind::None` when the URL parsed, `WsErrKind::Handshake` when it was
+/// malformed).
 type UrlParts {
     scheme: String = "";
     host: String = "";
-    port: Int = 0;
+    /// Parsed TCP port (80 / 443 default by scheme; 0 when the URL is
+    /// malformed).
+    port: Port = 0;
     path: String = "/";
-    /// Non-empty ("handshake") when the URL was malformed; "" on success.
-    error_kind: String = "";
+    /// `WsErrKind::Handshake` when the URL was malformed; `WsErrKind::None` on
+    /// success.
+    error_kind: WsErrKind = WsErrKind::None;
     error_detail: String = "";
 }
 
 /// Split `u` into scheme/host/port/path. Recognized schemes: "ws" (default
-/// port 80) and "wss" (default port 443); malformed URLs carry error_kind.
+/// port 80) and "wss" (default port 443); malformed URLs carry
+/// `error_kind == WsErrKind::Handshake`.
 fn parse_url(u: String) -> UrlParts {
     let total = len(u);
     if total < 6 {
         return UrlParts {
-            error_kind: "handshake",
+            error_kind: WsErrKind::Handshake,
             error_detail: "url too short",
         };
     }
 
     let mut scheme = "";
-    let mut port = 0;
+    let mut port: Port = 0;
     let mut after_scheme = 0;
     if std::str::starts_with(u, "ws://") {
         scheme = "ws";
@@ -760,7 +774,7 @@ fn parse_url(u: String) -> UrlParts {
             after_scheme = 6;
         } else {
             return UrlParts {
-                error_kind: "handshake",
+                error_kind: WsErrKind::Handshake,
                 error_detail: "url scheme must be ws:// or wss://",
             };
         }
@@ -782,7 +796,7 @@ fn parse_url(u: String) -> UrlParts {
         let portstr = hostport[colon + 1..len(hostport)];
         let p = std::str::parse_int(portstr) or 0;
         if p > 0 {
-            port = p;
+            port = Port(p) or port;
         }
     }
 
@@ -796,8 +810,8 @@ fn parse_url(u: String) -> UrlParts {
 
 /// Render bytes as a String when the message kind is text; "" for binary so
 /// consumers don't pay the from_bytes copy for non-text payloads.
-fn bytes_as_text(kind: String, b: Bytes) -> String {
-    if kind == "text" {
+fn bytes_as_text(kind: WsMsgKind, b: Bytes) -> String {
+    if kind == WsMsgKind::Text {
         return std::str::from_bytes(b);
     }
     return "";

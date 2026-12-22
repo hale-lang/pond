@@ -1,12 +1,18 @@
 // errors.hl — error payload type for the stats lib.
 //
 // Only `quantile` is fallible; `mean`/`variance`/`stddev`/`min_max`
-// have sensible identity values on empty input. The kind tags
-// match CONTRACTS.md: "empty" for an empty input matrix,
-// "out_of_range" for q outside [0, 1].
+// have sensible identity values on empty input. The kind tags are a
+// closed enum: Empty for an empty input matrix, OutOfRange for a
+// quantile q outside [0, 1].
 
-/// Stats failure: `kind` is "empty" for an empty input matrix or
-/// "out_of_range" for a quantile q outside [0, 1].
+@wire_case(snake)
+/// Stats failure vocabulary carried by `StatsError.kind` — wire
+/// spelling is snake_case (`StatsErrKind::parse(s)` /
+/// `StatsErrKind::name(v)`), so an unknown tag cannot be constructed.
+/// Empty: empty input matrix | OutOfRange: quantile q outside [0, 1].
+type StatsErrKind = enum { Empty, OutOfRange };
+
+/// Stats failure; `kind` is a `StatsErrKind`.
 type StatsError {
-    kind: String;
+    kind: StatsErrKind;
 }

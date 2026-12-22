@@ -3,34 +3,39 @@
 // Shape records for the supervisor surface. Per CONTRACTS.md the
 // public surface is:
 //
-//   type SupStrategy { kind: String; }
-//     kind: "one_for_one" | "rest_for_one" | "one_for_all" | "escalate"
-//   type ChildSpec   { name: String; restart: String; }
-//     restart: "permanent" | "transient" | "temporary"
+//   SupStrategy   — @wire_case(snake) enum { OneForOne, OneForAll, RestForOne }
+//   RestartPolicy — @wire_case(snake) enum { Permanent, Transient, Temporary }
+//   ChildSpec     { name: String; policy: RestartPolicy; }
 //
 // Both are pure data — returnable by value, no flow. They configure
 // the Supervisor's `on_failure` routing without participating in the
 // runtime lifecycle themselves.
 //
-// String-tagged kinds rather than enums because Hale v1 enum-as-
-// param/field surface is uneven across stdlib (no parametric enum
-// matching in struct field positions in every codegen path yet);
-// strings + comparison-on-equality work uniformly under both
-// `hale run` and `hale build`.
+// Strong-typing pass (hale 0.55.1): the closed sets are wire_case
+// enums (`SupStrategy::parse/name`, `RestartPolicy::parse/name`), so
+// an unknown kind cannot be constructed; `max_restarts` on the
+// Supervisor locus is the bounded `RestartLimit` Int range.
 
-/// Strategy the supervisor applies when a child fails: "one_for_one",
-/// "rest_for_one", "one_for_all", or "escalate". See README.md "Strategies".
-type SupStrategy {
-    /// Strategy kind: "one_for_one" | "rest_for_one" | "one_for_all" | "escalate".
-    kind: String;
-}
+@wire_case(snake)
+/// Strategy the supervisor applies when a child fails (see README.md
+/// "Strategies"): OneForOne | OneForAll | RestForOne.
+type SupStrategy = enum { OneForOne, OneForAll, RestForOne };
 
-/// Per-child restart policy a Supervisor consults when the child fails.
-/// The policy field (spelled `policy` because `restart` is a reserved keyword)
-/// is "permanent" (always restart), "transient", or "temporary" (never restart).
+@wire_case(snake)
+/// Per-child restart policy a Supervisor consults when the child fails:
+/// Permanent | Transient | Temporary.
+type RestartPolicy = enum { Permanent, Transient, Temporary };
+
+/// Restart-intensity budget: failures permitted within the supervisor's
+/// window before it bubbles (0 means "no restart permitted").
+type RestartLimit = Int { range: 0..=1000; };
+
+/// Per-child spec: the human-readable name matched in the spec table
+/// plus the restart policy that filters the on_failure response. The field
+/// is spelled `policy` because `restart` is a reserved keyword.
 type ChildSpec {
     /// Human-readable id used in log messages and spec-table lookups.
     name: String = "";
-    /// "permanent" | "transient" | "temporary".
-    policy: String = "permanent";
+    /// Restart policy applied when this child fails; Permanent by default.
+    policy: RestartPolicy = RestartPolicy::Permanent;
 }

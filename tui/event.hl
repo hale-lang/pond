@@ -8,19 +8,63 @@
 //
 // The parser is pull-shaped: `next_event(timeout)` reads at
 // most one event's worth of bytes via std::io::stdin::read_byte
-// `kind: "none"` on timeout. Program's frame loop calls it with
-// the frame budget as the native Duration timeout, so input
-// polling IS the frame clock.
+// and yields `EventKind::None` on timeout. Program's frame loop
+// calls it with the frame budget as the native Duration timeout,
+// so input polling IS the frame clock.
+//
+// Strong-typing pass (hale 0.55.1): the event kind and mouse
+// button are `@wire_case(snake)` enums (`EventKind`, `MouseBtn`),
+// not bare discriminant Strings — no unknown event kind can be
+// constructed.
 
-/// One parsed input event: "none" | "key" | "mouse" | "paste" | "tick" |
-/// "resize" | "eof" | "quit" (quit is delivered once by Program after its loop
-/// ends, on every quit path).
+/// Event-kind vocabulary carried by `Event.kind`. Wire spelling is
+/// snake_case (`EventKind::parse(s)` / `EventKind::name(v)`).
+/// `None` = nothing decoded (timeout / unrecognized bytes); `Key` = a key
+/// event; `Mouse` = an SGR mouse event; `Resize` = terminal size changed;
+/// `Paste` = bracketed-paste payload; `Tick` = one frame clock tick;
+/// `Eof` = stdin EOF; `Move` = redraw request; `Quit` = the teardown hook
+/// delivered once on every quit path.
+@wire_case(snake)
+/// Input event kind: None | Key | Mouse | Resize | Paste | Tick | Eof | Move | Quit.
+type EventKind = enum {
+    None,
+    Key,
+    Mouse,
+    Resize,
+    Paste,
+    Tick,
+    Eof,
+    Move,
+    Quit
+};
+
+/// Mouse-button vocabulary carried by `Event.btn` (valid when
+/// `kind == EventKind::Mouse`). Wire spelling is snake_case
+/// (`MouseBtn::parse(s)` / `MouseBtn::name(v)`). `None` = no button /
+/// default; `Left` | `Middle` | `Right` = button press; `ScrollUp` |
+/// `ScrollDown` = wheel; `Release` = button release; `Move` = motion.
+@wire_case(snake)
+/// Mouse button: None | Left | Middle | Right | ScrollUp | ScrollDown | Release | Move.
+type MouseBtn = enum {
+    None,
+    Left,
+    Middle,
+    Right,
+    ScrollUp,
+    ScrollDown,
+    Release,
+    Move
+};
+
+/// One parsed input event: `kind` is an `EventKind`, `btn` an `MouseBtn`
+/// (valid for `EventKind::Mouse`). `Quit` is delivered once by Program
+/// after its loop ends, on every quit path.
 type Event {
-    /// Event kind: "none" | "key" | "mouse" | "paste" | "tick" | "resize" | "eof" | "quit".
-    kind: String = "none";
+    /// Event kind: None | Key | Mouse | Paste | Tick | Resize | Eof | Move | Quit.
+    kind: EventKind = EventKind::None;
 
-    /// kind == "key": char, enter, tab, backspace, esc, up, down, left, right,
-    /// home, end, pgup, pgdn, insert, delete, f1..f12.
+    /// kind == EventKind::Key: char, enter, tab, backspace, esc, up, down,
+    /// left, right, home, end, pgup, pgdn, insert, delete, f1..f12.
     key: String = "";
     /// Codepoint when key == "char".
     ch: Int = 0;
@@ -30,28 +74,29 @@ type Event {
     alt: Bool = false;
     shift: Bool = false;
 
-    /// kind == "mouse": left, middle, right, release, move, wheel_up, wheel_down.
-    btn: String = "";
+    /// kind == EventKind::Mouse: Left | Middle | Right | ScrollUp |
+    /// ScrollDown | Release | Move | None.
+    btn: MouseBtn = MouseBtn::None;
     /// 1-based mouse cell column.
     x: Int = 0;
     /// 1-based mouse cell row.
     y: Int = 0;
 
-    /// kind == "resize": new terminal width in columns.
+    /// kind == EventKind::Resize: new terminal width in columns.
     w: Int = 0;
-    /// kind == "resize": new terminal height in rows.
+    /// kind == EventKind::Resize: new terminal height in rows.
     h: Int = 0;
 }
 
 /// Read one input event, waiting up to the native `timeout` Duration for the
 /// first byte (truncated to whole milliseconds at the syscall boundary);
-/// returns kind "none" on timeout or "eof" at stdin EOF.
+/// returns kind `EventKind::None` on timeout or `EventKind::Eof` at stdin EOF.
 // @unbounded: one Event per decoded input sequence, handed to the caller.
 @unbounded
 fn next_event(timeout: Duration) -> Event {
     let b = std::io::stdin::read_byte(timeout / 1ms);
-    if b == -1 { return Event { kind: "none" }; }
-    if b == -2 { return Event { kind: "eof" }; }
+    if b == -1 { return Event { kind: EventKind::None }; }
+    if b == -2 { return Event { kind: EventKind::Eof }; }
     if b == 27 { return __parse_escape(); }
     return __key_from_byte(b, false);
 }
@@ -61,23 +106,27 @@ fn next_event(timeout: Duration) -> Event {
 // @unbounded: one Event per decoded input sequence, handed to the caller.
 @unbounded
 fn __key_from_byte(b: Int, alt: Bool) -> Event {
-    if b == 13 || b == 10 { return Event { kind: "key", key: "enter", alt: alt }; }
-    if b == 9 { return Event { kind: "key", key: "tab", alt: alt }; }
-    if b == 127 || b == 8 { return Event { kind: "key", key: "backspace", alt: alt }; }
-    if b == 27 { return Event { kind: "key", key: "esc", alt: alt }; }
+    if b == 13 || b == 10 {
+        return Event { kind: EventKind::Key, key: "enter", alt: alt };
+    }
+    if b == 9 { return Event { kind: EventKind::Key, key: "tab", alt: alt }; }
+    if b == 127 || b == 8 {
+        return Event { kind: EventKind::Key, key: "backspace", alt: alt };
+    }
+    if b == 27 { return Event { kind: EventKind::Key, key: "esc", alt: alt }; }
     if b == 0 {
-        return Event { kind: "key", key: "char", ch: 32, text: " ",
+        return Event { kind: EventKind::Key, key: "char", ch: 32, text: " ",
             ctrl: true, alt: alt };
     }
     if b <= 26 {
         // Ctrl+letter arrives as 1..26.
         let cp = 96 + b;
-        return Event { kind: "key", key: "char", ch: cp,
+        return Event { kind: EventKind::Key, key: "char", ch: cp,
             text: __one_byte_text(cp), ctrl: true, alt: alt };
     }
-    if b < 32 { return Event { kind: "none" }; }
+    if b < 32 { return Event { kind: EventKind::None }; }
     if b < 128 {
-        return Event { kind: "key", key: "char", ch: b,
+        return Event { kind: EventKind::Key, key: "char", ch: b,
             text: __one_byte_text(b), alt: alt };
     }
     return __utf8_char(b, alt);
@@ -99,7 +148,7 @@ fn __utf8_char(lead: Int, alt: Bool) -> Event {
         need = 3;
         cp = lead - 240;
     } else {
-        return Event { kind: "none" };
+        return Event { kind: EventKind::None };
     }
 
     let buf = std::bytes::BytesBuilder { initial_cap: 8 };
@@ -107,12 +156,12 @@ fn __utf8_char(lead: Int, alt: Bool) -> Event {
     let mut i = 0;
     while i < need {
         let b = std::io::stdin::read_byte(50);
-        if b < 128 || b > 191 { return Event { kind: "none" }; }
+        if b < 128 || b > 191 { return Event { kind: EventKind::None }; }
         cp = cp * 64 + (b - 128);
         buf.append_u8(b);
         i = i + 1;
     }
-    return Event { kind: "key", key: "char", ch: cp,
+    return Event { kind: EventKind::Key, key: "char", ch: cp,
         text: std::str::clone(buf.text_view()), alt: alt };
 }
 
@@ -128,10 +177,12 @@ fn __one_byte_text(b: Int) -> String {
 @unbounded
 fn __parse_escape() -> Event {
     let b = std::io::stdin::read_byte(20);
-    if b == -1 || b == -2 { return Event { kind: "key", key: "esc" }; }
+    if b == -1 || b == -2 {
+        return Event { kind: EventKind::Key, key: "esc" };
+    }
     if b == 91 { return __parse_csi(); } // '['
     if b == 79 { return __parse_ss3(); } // 'O'
-    if b == 27 { return Event { kind: "key", key: "esc" }; }
+    if b == 27 { return Event { kind: EventKind::Key, key: "esc" }; }
     // ESC-prefixed plain byte = Alt+key.
     return __key_from_byte(b, true);
 }
@@ -141,17 +192,17 @@ fn __parse_escape() -> Event {
 @unbounded
 fn __parse_ss3() -> Event {
     let b = std::io::stdin::read_byte(20);
-    if b == 65 { return Event { kind: "key", key: "up" }; }
-    if b == 66 { return Event { kind: "key", key: "down" }; }
-    if b == 67 { return Event { kind: "key", key: "right" }; }
-    if b == 68 { return Event { kind: "key", key: "left" }; }
-    if b == 72 { return Event { kind: "key", key: "home" }; }
-    if b == 70 { return Event { kind: "key", key: "end" }; }
-    if b == 80 { return Event { kind: "key", key: "f1" }; }
-    if b == 81 { return Event { kind: "key", key: "f2" }; }
-    if b == 82 { return Event { kind: "key", key: "f3" }; }
-    if b == 83 { return Event { kind: "key", key: "f4" }; }
-    return Event { kind: "none" };
+    if b == 65 { return Event { kind: EventKind::Key, key: "up" }; }
+    if b == 66 { return Event { kind: EventKind::Key, key: "down" }; }
+    if b == 67 { return Event { kind: EventKind::Key, key: "right" }; }
+    if b == 68 { return Event { kind: EventKind::Key, key: "left" }; }
+    if b == 72 { return Event { kind: EventKind::Key, key: "home" }; }
+    if b == 70 { return Event { kind: EventKind::Key, key: "end" }; }
+    if b == 80 { return Event { kind: EventKind::Key, key: "f1" }; }
+    if b == 81 { return Event { kind: EventKind::Key, key: "f2" }; }
+    if b == 82 { return Event { kind: EventKind::Key, key: "f3" }; }
+    if b == 83 { return Event { kind: EventKind::Key, key: "f4" }; }
+    return Event { kind: EventKind::None };
 }
 
 // CSI (ESC [): accumulate up to three numeric params + the
@@ -166,7 +217,7 @@ fn __parse_csi() -> Event {
     let mut mouse = false;
     while true {
         let b = std::io::stdin::read_byte(20);
-        if b == -1 || b == -2 { return Event { kind: "none" }; }
+        if b == -1 || b == -2 { return Event { kind: EventKind::None }; }
         if b == 60 {
             mouse = true; // '<'
         } else if b >= 48 && b <= 57 {
@@ -180,7 +231,7 @@ fn __parse_csi() -> Event {
         }
         // other intermediates: ignore
     }
-    return Event { kind: "none" };
+    return Event { kind: EventKind::None };
 }
 
 // @unbounded: one Event per decoded input sequence, handed to the caller.
@@ -204,31 +255,33 @@ fn __finish_csi(fin: Int, p1: Int, p2: Int, p3: Int,
         }
 
         if fin == 65 {
-            return Event { kind: "key", key: "up", shift: shift, alt: alt, ctrl: ctrl };
+            return Event { kind: EventKind::Key, key: "up", shift: shift, alt: alt, ctrl: ctrl };
         }
         if fin == 66 {
-            return Event { kind: "key", key: "down", shift: shift, alt: alt, ctrl: ctrl };
+            return Event { kind: EventKind::Key, key: "down", shift: shift, alt: alt, ctrl: ctrl };
         }
         if fin == 67 {
-            return Event { kind: "key", key: "right", shift: shift, alt: alt, ctrl: ctrl };
+            return Event { kind: EventKind::Key, key: "right", shift: shift, alt: alt, ctrl: ctrl };
         }
         if fin == 68 {
-            return Event { kind: "key", key: "left", shift: shift, alt: alt, ctrl: ctrl };
+            return Event { kind: EventKind::Key, key: "left", shift: shift, alt: alt, ctrl: ctrl };
         }
         if fin == 72 {
-            return Event { kind: "key", key: "home", shift: shift, alt: alt, ctrl: ctrl };
+            return Event { kind: EventKind::Key, key: "home", shift: shift, alt: alt, ctrl: ctrl };
         }
         if fin == 70 {
-            return Event { kind: "key", key: "end", shift: shift, alt: alt, ctrl: ctrl };
+            return Event { kind: EventKind::Key, key: "end", shift: shift, alt: alt, ctrl: ctrl };
         }
-        if fin == 90 { return Event { kind: "key", key: "tab", shift: true }; } // CSI Z
+        if fin == 90 { // CSI Z
+            return Event { kind: EventKind::Key, key: "tab", shift: true };
+        }
 
         if fin == 126 { // '~'
             if p1 == 200 { return __parse_paste(); }
-            return Event { kind: "key", key: __tilde_key(p1),
+            return Event { kind: EventKind::Key, key: __tilde_key(p1),
                 shift: shift, alt: alt, ctrl: ctrl };
         }
-        return Event { kind: "none" };
+        return Event { kind: EventKind::None };
     }
 
 fn __tilde_key(code: Int) -> String {
@@ -258,19 +311,20 @@ fn __tilde_key(code: Int) -> String {
 // @unbounded: one Event per decoded input sequence, handed to the caller.
 @unbounded
 fn __mouse_event(fin: Int, b: Int, x: Int, y: Int) -> Event {
-    let mut btn = "";
+    let mut btn = MouseBtn::None;
     if fin == 109 {
-        btn = "release";
+        btn = MouseBtn::Release;
     } else if (b & 64) != 0 {
-        if (b & 3) == 0 { btn = "wheel_up"; } else { btn = "wheel_down"; }
+        if (b & 3) == 0 { btn = MouseBtn::ScrollUp; }
+        else { btn = MouseBtn::ScrollDown; }
     } else if (b & 32) != 0 {
-        btn = "move";
+        btn = MouseBtn::Move;
     } else {
         let base = b & 3;
-        if base == 0 { btn = "left"; }
-        if base == 1 { btn = "middle"; }
-        if base == 2 { btn = "right"; }
-        if base == 3 { btn = "release"; }
+        if base == 0 { btn = MouseBtn::Left; }
+        if base == 1 { btn = MouseBtn::Middle; }
+        if base == 2 { btn = MouseBtn::Right; }
+        if base == 3 { btn = MouseBtn::Release; }
     }
     let mut shift = false;
     let mut alt = false;
@@ -278,7 +332,7 @@ fn __mouse_event(fin: Int, b: Int, x: Int, y: Int) -> Event {
     if (b & 4) != 0 { shift = true; }
     if (b & 8) != 0 { alt = true; }
     if (b & 16) != 0 { ctrl = true; }
-    return Event { kind: "mouse", btn: btn, x: x, y: y,
+    return Event { kind: EventKind::Mouse, btn: btn, x: x, y: y,
         shift: shift, alt: alt, ctrl: ctrl };
 }
 
@@ -300,7 +354,7 @@ fn __parse_paste() -> Event {
             buf.append_u8(b);
         }
     }
-    return Event { kind: "paste",
+    return Event { kind: EventKind::Paste,
         text: std::str::clone(buf.text_view()) };
 }
 

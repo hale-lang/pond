@@ -61,7 +61,7 @@ locus EchoCompletion {
     // LlmError into the sink params and returns an empty-defaults
     // LlmResponse as the substitute value for the value channel.
     fn __on_err(e: llm::LlmError) -> llm::LlmResponse {
-        self.err_kind = e.kind;
+        self.err_kind = llm::LlmErrKind::name(e.kind);
         self.err_status = e.status;
         self.err_detail = e.detail;
         return llm::LlmResponse { };
@@ -98,7 +98,7 @@ locus EchoCompletion {
             temperature: 0.7
         };
         req.messages.push(llm::LlmMsg {
-            role: "user",
+            role: llm::Role::User,
             content: self.prompt
         }) or raise;
 
@@ -112,7 +112,8 @@ locus EchoCompletion {
             println("echo-completion: (see README for the local-proxy / HTTPS workaround)");
         } else {
             println("echo-completion: response text   = ", resp.text);
-            println("echo-completion: stop_reason     = ", resp.stop_reason);
+            println("echo-completion: stop_reason     = ",
+                llm::StopReason::name(resp.stop_reason));
             println("echo-completion: input_tokens    = ", resp.input_tokens);
             println("echo-completion: output_tokens   = ", resp.output_tokens);
         }

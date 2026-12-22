@@ -8,9 +8,14 @@
 //   - exec / query_one / query_all happy paths
 //   - $N-placeholder exec_params / query_params over db::Args
 //     (including a NULL arg)
-//   - error mapping into db::DbError kinds ("no_row",
-//     "exec_failed", "constraint")
-//   - begin / commit / rollback + tx_status tracking
+//   - error mapping into db::DbErrKind (NoRow, ExecFailed,
+//     Constraint)
+//   - begin / commit / rollback + tx_status tracking (db::TxnState)
+//
+// Strong-typing pass (0.55.1): backend() is a db::DbBackend, tx_status
+// a db::TxnState and the errors db::DbErrKind — all @wire_case enums,
+// so the assertions compare enum values (and `name()` pins the wire
+// spelling).
 //
 // Run (interim @ffi-link gate — see FRICTION.log § pond/sqlite):
 //   C_INCLUDE_PATH=$HOME/.local/include LIBRARY_PATH=$HOME/.local/lib \
@@ -26,7 +31,7 @@ fn main() {
     let conn = sqlite::Db { path: path };
     let d = sqlite::Driver { conn: conn };
 
-    std::test::assert_eq_str(d.backend(), "sqlite", "backend tag");
+    std::test::assert_eq_str(db::DbBackend::name(d.backend()), "sqlite", "backend tag");
     std::test::assert(d.open().ok, "open() connectivity check passes");
 
     // ---- exec + query happy paths ----
@@ -73,31 +78,31 @@ fn main() {
     // ---- error mapping into db::DbError kinds ----
     let none = d.query_one("SELECT v FROM t WHERE k = 'missing'");
     std::test::assert(!none.ok, "zero-row query_one not ok");
-    std::test::assert_eq_str(none.err.kind, "no_row", "maps to no_row");
+    std::test::assert(none.err.kind == db::DbErrKind::NoRow, "maps to no_row");
 
     let bad = d.exec("THIS IS NOT SQL");
     std::test::assert(!bad.ok, "bad SQL not ok");
-    std::test::assert_eq_str(bad.err.kind, "exec_failed", "maps to exec_failed");
+    std::test::assert(bad.err.kind == db::DbErrKind::ExecFailed, "maps to exec_failed");
 
     let dup = d.exec("INSERT INTO t (k, v) VALUES ('a', 'dupe')");
     std::test::assert(!dup.ok, "duplicate pk not ok");
-    std::test::assert_eq_str(dup.err.kind, "constraint", "maps to constraint");
+    std::test::assert(dup.err.kind == db::DbErrKind::Constraint, "maps to constraint");
     std::test::assert_eq_int(dup.err.engine_code, 19, "carries SQLITE_CONSTRAINT");
 
     // ---- transactions + tx_status tracking ----
-    std::test::assert_eq_str(d.tx_status(), "idle", "starts idle");
+    std::test::assert(d.tx_status() == db::TxnState::Idle, "starts idle");
     std::test::assert(d.begin().ok, "BEGIN ok");
-    std::test::assert_eq_str(d.tx_status(), "in_tx", "in_tx after begin");
+    std::test::assert(d.tx_status() == db::TxnState::InTx, "in_tx after begin");
     let _ = d.exec("INSERT INTO t (k, v) VALUES ('tx', 'yes')");
     std::test::assert(d.commit().ok, "COMMIT ok");
-    std::test::assert_eq_str(d.tx_status(), "idle", "idle after commit");
+    std::test::assert(d.tx_status() == db::TxnState::Idle, "idle after commit");
     let committed = d.query_one("SELECT v FROM t WHERE k = 'tx'");
     std::test::assert_eq_str(committed.data, "yes", "committed row visible");
 
     std::test::assert(d.begin().ok, "second BEGIN ok");
     let _ = d.exec("INSERT INTO t (k, v) VALUES ('rb', 'no')");
     std::test::assert(d.rollback().ok, "ROLLBACK ok");
-    std::test::assert_eq_str(d.tx_status(), "idle", "idle after rollback");
+    std::test::assert(d.tx_status() == db::TxnState::Idle, "idle after rollback");
     let gone = d.query_one("SELECT count(*) FROM t WHERE k = 'rb'");
     std::test::assert_eq_str(gone.data, "0", "rolled-back row gone");
 }

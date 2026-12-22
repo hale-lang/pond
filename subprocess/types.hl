@@ -63,19 +63,26 @@ type Output {
     stderr: Bytes;
 }
 
+/// Spawn failure vocabulary carried by `SpawnError.kind`. Wire
+/// spelling is snake_case (`SpawnErrKind::parse(s)` /
+/// `SpawnErrKind::name(v)`), so an unknown tag cannot be constructed.
+@wire_case(snake)
+/// Spawn failure class: SpawnFailed (fork/exec didn't take — maps
+/// upstream IoError kinds not_found / permission_denied / invalid) |
+/// Io (pipe read/write failure) | Timeout (reserved: timeout is a
+/// no-op today) | Killed (reserved: signaled exits surface via
+/// ExitStatus.signaled) | Unsupported (pre-2026-05-17 tag, no longer
+/// produced).
+type SpawnErrKind = enum { SpawnFailed, Io, Timeout, Killed, Unsupported };
+
 /// SpawnError — fallible(SpawnError) payload across the surface.
 ///
-/// `kind` is one of: "spawn_failed" (fork/exec didn't take —
-/// maps from upstream IoError kinds "not_found", "permission_
-/// denied", "invalid"), "io" (pipe read/write failure), "timeout"
-/// (timeout hit — currently reserved, see FRICTION.log),
-/// "killed" (signaled with no exit code recovered). The
-/// "unsupported" tag from the pre-2026-05-17 blocked era is no
-/// longer produced.
-/// `errno` carries the raw platform errno where applicable;
-/// `detail` is a human-readable explanation.
+/// `kind` names the failure class (see `SpawnErrKind`); `errno`
+/// carries the raw platform errno where applicable; `detail` is a
+/// human-readable explanation (it preserves the upstream IoError kind
+/// verbatim so callers can recover it).
 type SpawnError {
-    kind: String = "";
+    kind: SpawnErrKind = SpawnErrKind::SpawnFailed;
     detail: String = "";
     errno: Int = 0;
 }

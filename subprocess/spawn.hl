@@ -48,16 +48,16 @@ fn argv_blob(cmd: String, args: String) -> String {
 }
 
 /// io_kind_to_spawn — translate the upstream stdlib IoError.kind
-/// tag into pond's SpawnError.kind tag. Most exec-time IoError
-/// kinds ("not_found", "permission_denied", "invalid") map to
-/// pond's catch-all "spawn_failed"; pipe-time IoErrors map to
-/// "io". The original IoError.kind is preserved verbatim in
-/// SpawnError.detail so callers can recover it.
-fn io_kind_to_spawn(io_kind: String) -> String {
+/// tag into pond's SpawnErrKind. Most exec-time IoError kinds
+/// ("not_found", "permission_denied", "invalid") map to pond's
+/// catch-all SpawnFailed; every other IoError maps to Io. The
+/// original IoError.kind is preserved verbatim in SpawnError.detail
+/// so callers can recover it.
+fn io_kind_to_spawn(io_kind: String) -> SpawnErrKind {
     if io_kind == "not_found" || io_kind == "permission_denied" || io_kind == "invalid" {
-        return "spawn_failed";
+        return SpawnErrKind::SpawnFailed;
     }
-    return "io";
+    return SpawnErrKind::Io;
 }
 
 /// spawn(opts) — run a child process to completion. The full
@@ -162,7 +162,7 @@ fn wrap_spawn(e: IoError) -> std::process::Child fallible(SpawnError) {
 /// SpawnError (always fails).
 fn wrap_pipe_int(e: IoError) -> Int fallible(SpawnError) {
     fail SpawnError {
-        kind: "io",
+        kind: SpawnErrKind::Io,
         detail: e.kind + ": " + e.path,
         errno: e.errno,
     };
@@ -172,7 +172,7 @@ fn wrap_pipe_int(e: IoError) -> Int fallible(SpawnError) {
 /// SpawnError (always fails).
 fn wrap_pipe_str(e: IoError) -> String fallible(SpawnError) {
     fail SpawnError {
-        kind: "io",
+        kind: SpawnErrKind::Io,
         detail: e.kind + ": " + e.path,
         errno: e.errno,
     };
@@ -182,7 +182,7 @@ fn wrap_pipe_str(e: IoError) -> String fallible(SpawnError) {
 /// SpawnError (always fails).
 fn wrap_wait(e: IoError) -> Int fallible(SpawnError) {
     fail SpawnError {
-        kind: "io",
+        kind: SpawnErrKind::Io,
         detail: e.kind + ": " + e.path,
         errno: e.errno,
     };
@@ -192,7 +192,7 @@ fn wrap_wait(e: IoError) -> Int fallible(SpawnError) {
 /// SpawnError over the Unit success channel (always fails).
 fn wrap_kill(e: IoError) -> () fallible(SpawnError) {
     fail SpawnError {
-        kind: "io",
+        kind: SpawnErrKind::Io,
         detail: e.kind + ": " + e.path,
         errno: e.errno,
     };

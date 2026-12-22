@@ -57,13 +57,13 @@ locus SessionStore {
     }
 
     // Read + verify a cookie. Returns the recovered Session, or
-    // fails with a typed SessionError ("missing" / "malformed" /
-    // "tampered" / "expired") the caller addresses via `or`.
+    // fails with a typed SessionError (SessionErrKind::Missing /
+    // Malformed / Tampered / Expired) the caller addresses via `or`.
     /// Read + verify a Cookie header and return the recovered Session;
-    /// fails missing / malformed / tampered / expired.
+    /// fails Missing / Malformed / Tampered / Expired.
     fn read(cookie_header: String) -> Session fallible(SessionError) {
         if !self.signer.ready() {
-            fail SessionError { kind: "tampered" };
+            fail SessionError { kind: SessionErrKind::Tampered };
         }
         let now = std::time::current();
         return verify_cookie(self.signer, cookie_header, now) or raise;
