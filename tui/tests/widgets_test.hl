@@ -6,7 +6,7 @@
 import ".." as tui;
 
 fn key_ev(k: String) -> tui::Event {
-    return tui::Event { kind: "key", key: k };
+    return tui::Event { kind: tui::EventKind::Key, key: k };
 }
 
 fn cell_at(s: tui::Screen, x: Int, y: Int) -> tui::Cell {
@@ -46,9 +46,11 @@ fn main() {
     std::test::assert_eq_int(lst.selected, 2, "pgdn clamps at last");
     lst.handle(key_ev("home"));
     std::test::assert_eq_int(lst.selected, 0, "home jumps to first");
-    lst.handle(tui::Event { kind: "mouse", btn: "wheel_down" });
+    lst.handle(tui::Event { kind: tui::EventKind::Mouse,
+        btn: tui::MouseBtn::ScrollDown });
     std::test::assert_eq_int(lst.selected, 1, "wheel_down moves selection");
-    lst.handle(tui::Event { kind: "mouse", btn: "wheel_up" });
+    lst.handle(tui::Event { kind: tui::EventKind::Mouse,
+        btn: tui::MouseBtn::ScrollUp });
     std::test::assert_eq_int(lst.selected, 0, "wheel_up moves selection back");
 
     let empty = tui::List { };
@@ -103,17 +105,17 @@ fn main() {
 
     // ----- TextInput ------------------------------------------------------------------
     let ti = tui::TextInput { };
-    ti.handle(tui::Event { kind: "key", key: "char", ch: 104, text: "h" });
-    ti.handle(tui::Event { kind: "key", key: "char", ch: 105, text: "i" });
+    ti.handle(tui::Event { kind: tui::EventKind::Key, key: "char", ch: 104, text: "h" });
+    ti.handle(tui::Event { kind: tui::EventKind::Key, key: "char", ch: 105, text: "i" });
     std::test::assert_eq_str(ti.value, "hi", "chars append to value");
     ti.handle(key_ev("backspace"));
     std::test::assert_eq_str(ti.value, "h", "backspace drops last char");
-    ti.handle(tui::Event { kind: "paste", text: "ello" });
+    ti.handle(tui::Event { kind: tui::EventKind::Paste, text: "ello" });
     std::test::assert_eq_str(ti.value, "hello", "paste appends payload");
-    ti.handle(tui::Event { kind: "key", key: "char", text: "x", ctrl: true });
+    ti.handle(tui::Event { kind: tui::EventKind::Key, key: "char", text: "x", ctrl: true });
     std::test::assert_eq_str(ti.value, "hello", "ctrl-chars are ignored");
     ti.set_focus(false);
-    ti.handle(tui::Event { kind: "key", key: "char", text: "z" });
+    ti.handle(tui::Event { kind: tui::EventKind::Key, key: "char", text: "z" });
     std::test::assert_eq_str(ti.value, "hello", "unfocused input ignores keys");
     ti.set_focus(true);
     ti.set_value("a中");

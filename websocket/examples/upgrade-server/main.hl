@@ -87,7 +87,7 @@ locus EchoSession {
         };
         while conn.read_msg() {
             let m = conn.last_message;
-            if m.kind == "text" {
+            if m.kind == ws::WsMsgKind::Text {
                 conn.send_text(m.text) or discard;
                 self.echoed = self.echoed + 1;
             }
@@ -121,10 +121,10 @@ main locus UpgradeDemo {
             auto_reconnect: false,
             ping_interval: 30s,
             pong_timeout: 10s,
-            recv_chunk: 4096,
+            recv_chunk: 4KiB,
         };
         if !conn.open() {
-            println("FAIL open: kind=", conn.last_error.kind,
+            println("FAIL open: kind=", ws::WsErrKind::name(conn.last_error.kind),
                 " detail=", conn.last_error.detail);
         } else {
             conn.send_text("one") or discard;
@@ -138,7 +138,8 @@ main locus UpgradeDemo {
                     println("[client] echo #", to_string(seen), ": ",
                         conn.last_message.text);
                 } else {
-                    println("FAIL read: kind=", conn.last_error.kind,
+                    println("FAIL read: kind=",
+                        ws::WsErrKind::name(conn.last_error.kind),
                         " detail=", conn.last_error.detail);
                     ok = false;
                 }

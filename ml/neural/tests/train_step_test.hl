@@ -25,11 +25,11 @@ fn main() {
     // 2-3-1 sigmoid MLP, fixed seed for reproducibility; `fresh` is
     // an identical twin kept untrained for the gradient check.
     let model = nn::Model { name: "train", rng_state: 42 };
-    model.add_dense(2, 3, "sigmoid");
-    model.add_dense(3, 1, "sigmoid");
+    model.add_dense(2, 3, nn::Activation::Sigmoid);
+    model.add_dense(3, 1, nn::Activation::Sigmoid);
     let fresh = nn::Model { name: "fresh", rng_state: 42 };
-    fresh.add_dense(2, 3, "sigmoid");
-    fresh.add_dense(3, 1, "sigmoid");
+    fresh.add_dense(2, 3, nn::Activation::Sigmoid);
+    fresh.add_dense(3, 1, nn::Activation::Sigmoid);
     let empty = nn::Model { name: "empty" };
 
     // The sample the model is trained on, plus two wrong-shaped

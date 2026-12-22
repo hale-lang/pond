@@ -180,15 +180,15 @@ fn main() {
     let url = "nats://127.0.0.1:" + to_string(std::io::tcp::__local_port(fd));
     App {
         fd: fd,
-        server: lb::LoopServer { fd: fd, run_for_ms: 15000 },
-        watch: lb::LoopWatch { fd: fd, after_ms: 15000 },
+        server: lb::LoopServer { fd: fd, run_for: 15s },
+        watch: lb::LoopWatch { fd: fd, after: 15s },
         conn: nats::NatsConn {
             url: url,
             subject_prefix: "lv.",
-            ack_window_ms: 300,
+            ack_window: 300ms,
             timeout: 1s,
-            reconnect_max_ms: 100,
-            run_for_ms: 12000,
+            reconnect_max: 100ms,
+            run_for: 12s,
         },
     };
 }

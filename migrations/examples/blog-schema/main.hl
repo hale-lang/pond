@@ -37,6 +37,7 @@
 
 import "../.." as migs;
 import "../../../sqlite" as sqlite;
+import "../../../db" as db;
 
 locus BlogSchemaDemo {
     params {
@@ -47,14 +48,16 @@ locus BlogSchemaDemo {
     // Fallible-call handlers: run() is a lifecycle body (can't be
     // fallible), so failures land here, print, and substitute.
     fn __die_int(e: migs::MigrationError) -> Int {
-        println("[blog-schema] FAILED kind=", e.kind, " v", e.version,
+        println("[blog-schema] FAILED kind=",
+            migs::MigrationErrKind::name(e.kind), " v", Int(e.version),
             " ", e.name, ": ", e.detail);
         self.failed = self.failed + 1;
         return 0 - 1;
     }
 
     fn __die_unit(e: migs::MigrationError) {
-        println("[blog-schema] FAILED kind=", e.kind, " v", e.version,
+        println("[blog-schema] FAILED kind=",
+            migs::MigrationErrKind::name(e.kind), " v", Int(e.version),
             " ", e.name, ": ", e.detail);
         self.failed = self.failed + 1;
     }
@@ -72,17 +75,18 @@ locus BlogSchemaDemo {
         ) or sqlite::ExecResult { };
 
         let d = sqlite::Driver { conn: conn };
-        println("[blog-schema] driver backend: ", d.backend(),
+        println("[blog-schema] driver backend: ",
+            db::DbBackend::name(d.backend()),
             " (open ok=", to_string(d.open().ok), ")");
 
         // The migration set: v1 irreversible, v2/v3 reversible.
         // IF NOT EXISTS on the creates keeps replay-after-force(2)
         // (step 6) idempotent.
         let s = migs::Migrations { };
-        s.add(1, "create_posts", __sql_create_posts());
-        s.add_rev(2, "add_comments", __sql_add_comments(),
-            "DROP TABLE comments");
-        s.add_rev(3, "add_tags", __sql_add_tags(),
+        s.add(migs::MigrationVersion(1), "create_posts", __sql_create_posts());
+        s.add_rev(migs::MigrationVersion(2), "add_comments",
+            __sql_add_comments(), "DROP TABLE comments");
+        s.add_rev(migs::MigrationVersion(3), "add_tags", __sql_add_tags(),
             "DROP TABLE tags");
 
         let m = migs::Migrator { driver: d, set: s };
@@ -90,29 +94,29 @@ locus BlogSchemaDemo {
         // 1+2: up, then the idempotent re-run.
         let n1 = m.up() or self.__die_int(err);
         println("[blog-schema] up          : applied=", n1,
-            " current_version=", m.current_version());
+            " current_version=", Int(m.current_version()));
         let n2 = m.up() or self.__die_int(err);
         println("[blog-schema] up (re-run) : applied=", n2,
-            " current_version=", m.current_version());
+            " current_version=", Int(m.current_version()));
 
         // 3: goto(1) — reverts v3, then v2.
-        let n3 = m.goto(1) or self.__die_int(err);
+        let n3 = m.goto(migs::MigrationVersion(1)) or self.__die_int(err);
         println("[blog-schema] goto(1)     : reverted=", n3,
-            " current_version=", m.current_version());
+            " current_version=", Int(m.current_version()));
 
         // 4: steps(2) — re-applies v2, v3.
         let n4 = m.steps(2) or self.__die_int(err);
         println("[blog-schema] steps(2)    : applied=", n4,
-            " current_version=", m.current_version());
+            " current_version=", Int(m.current_version()));
 
         // 5+6: force(2) rewinds the RECORD (not the schema), so the
         // next up() replays v3 over the still-present tags table.
-        m.force(2) or self.__die_unit(err);
+        m.force(migs::MigrationVersion(2)) or self.__die_unit(err);
         println("[blog-schema] force(2)    : current_version=",
-            m.current_version(), " dirty=", to_string(m.dirty()));
+            Int(m.current_version()), " dirty=", to_string(m.dirty()));
         let n5 = m.up() or self.__die_int(err);
         println("[blog-schema] up (post-force): applied=", n5,
-            " current_version=", m.current_version());
+            " current_version=", Int(m.current_version()));
 
         // 7: show the tracking rows + prove the tables exist.
         let tracked = d.query_all(
@@ -129,7 +133,7 @@ locus BlogSchemaDemo {
         println("[blog-schema] tables present: ", tables.csv);
 
         if self.failed == 0 && n1 == 3 && n2 == 0 && n3 == 2 && n4 == 2
-            && n5 == 1 && m.current_version() == 3
+            && n5 == 1 && Int(m.current_version()) == 3
             && tables.csv == "comments\nposts\ntags" {
                 println("[blog-schema] OK — up x3, no-op re-run, goto/steps"
                         + " round-trip, force+replay, all tables exist");

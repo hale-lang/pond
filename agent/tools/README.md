@@ -18,7 +18,12 @@ the LLM in the next turn.
 type ToolSpec  { name: String; description: String; input_schema: String; }
 type ToolCall  { name: String; args_json: String; call_id: String; }
 type ToolResult { call_id: String; content: String; is_error: Bool; }
-type ToolError  { kind: String; detail: String; }
+// 0.55.1 strong-typing pass: the dispatch failure kinds are a
+// @wire_case(snake) enum (auto `parse`/`name`/`variants`/`index`).
+@wire_case(snake)
+type ToolErrKind = enum { UnknownTool, EmptyName, RegistryFull,
+                          Other(String) `json:",other"` };
+type ToolError  { kind: ToolErrKind; detail: String; }
 
 interface Tool {
     fn spec() -> ToolSpec;

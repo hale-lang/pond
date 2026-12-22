@@ -104,8 +104,8 @@ fn main() {
             subjects: "pond.nats.raw.core.>",
             untyped: "pond.nats.raw.",
             stream: stream,
-            consumer: nats::ConsumerSpec { durable: "raw", ack_wait_ms: 1000 },
-            run_for_ms: 7000,
+            consumer: nats::ConsumerSpec { durable: "raw", ack_wait: 1s },
+            run_for: 7s,
         },
     };
     nats::js_stream_delete(c, stream) or discard;

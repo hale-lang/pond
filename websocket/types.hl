@@ -2,96 +2,91 @@
 //
 // All flat records (pattern 5 in the six-pattern catalog):
 // returnable across the m49 calling convention, no flow.
+//
+// Strong-typing pass (hale 0.55.1, 2026-12-21 cut): every closed set
+// here is an `@wire_case(snake)` enum (WsMsgKind, WsOpcode, WsPhase,
+// WsErrKind), byte counts are `ByteCount` quantities, and ports are a
+// bounded `Port` Int range. No bare discriminator strings remain.
 
-// WsMessage — a single inbound or outbound WebSocket message.
-//
-// `kind` is the high-level opcode discriminator:
-//
-//   "text"   — RFC 6455 opcode 0x1, UTF-8 payload in `text`
-//   "binary" — RFC 6455 opcode 0x2, raw bytes in `bytes`
-//   "close"  — RFC 6455 opcode 0x8, peer requested close
-//   "ping"   — RFC 6455 opcode 0x9, peer pinged us
-//   "pong"   — RFC 6455 opcode 0xA, peer replied to our ping
-//
-// Continuation frames (opcode 0x0) are reassembled by the
-// client before emission — consumers always see a complete
-// message, never a partial fragment.
-//
-// Both `text` and `bytes` fields are populated regardless of
-// the inbound frame's payload encoding; consumers branch on
-// `kind` and read the matching field. Outbound construction
-// fills the field that matches the chosen `kind`.
-// **Lifetime contract** (F.30 5b, 2026-05-20): `text` and
-// `bytes` are non-owning views aliasing the producing
-// WsClient's frag_buf. Valid until the next data frame
-// arrives (the lib defers the frag_buf mutation past one full
-// read_msg return so the consumer's read window survives any
-// intervening heartbeats / pings). Consumers wanting to
-// retain the payload past the next read_msg call must
-// explicitly copy via `std::str::clone` / `std::bytes::clone`.
-// The default literals (`""` / `b""`) coerce to View at the
-// storage default site (F.30 5b).
+// ---- units + quantities (byte counts on this lib's surface) ----
+
+unit B;
+unit KiB = 1024 B;
+unit MiB = 1048576 B;
+
+/// A byte count on the WebSocket surface (`WsClient.recv_chunk`,
+/// `WsLogEvent.bytes`): `4KiB` is 4096 B; divide by `1B` at a raw
+/// syscall boundary (`std::io::tcp::recv_into` takes a plain Int).
+type ByteCount = quantity Int in B;
+
+/// A TCP port (`WsClient.port`, `UrlParts.port`): 0 is the
+/// "not yet parsed / default" sentinel, 65535 the legal maximum.
+type Port = Int { range: 0..=65535; };
+
+// ---- closed sets (wire_case enums) ----
+
+/// Message-kind discriminator on `WsMessage.kind` and the client's
+/// fragment reassembly state. `None` is the "no data frame yet"
+/// case (a zero-valued default, and the value an unrecognized wire
+/// opcode maps to).
+@wire_case(snake)
+/// Kind of a WebSocket message: None | Text | Binary | Ping | Pong | Close.
+type WsMsgKind = enum { None, Text, Binary, Ping, Pong, Close };
+
+/// RFC 6455 § 5.2 opcode as a value, not a magic Int. `Unknown`
+/// carries an opcode the peer sent outside the six defined ones;
+/// `None` means "this event is not a frame event" (`WsLogEvent.op`
+/// for dial/tls/handshake/recv/close events). The wire byte mapping
+/// lives in `wire_opcode` / `opcode_of` in frame.hl.
+@wire_case(snake)
+/// WebSocket frame opcode: None | Continuation | Text | Binary | Close | Ping | Pong | Unknown.
+type WsOpcode = enum { None, Continuation, Text, Binary, Close, Ping, Pong, Unknown };
+
+/// Trace-event phase discriminator on `WsLogEvent.phase`.
+@wire_case(snake)
+/// Phase of a WsClient trace event: None | Dial | Tls | Handshake | Recv | Send | Frame | Close | Error.
+type WsPhase = enum { None, Dial, Tls, Handshake, Recv, Send, Frame, Close, Error };
+
+/// Which failure a `WsError` describes.
+@wire_case(snake)
+/// Kind of a WebSocket failure: None | Io | Handshake | Framing | Close | Timeout | MaxRetries.
+type WsErrKind = enum { None, Io, Handshake, Framing, Close, Timeout, MaxRetries };
+
+/// One inbound or outbound WebSocket message. Continuation frames are
+/// reassembled before emission so consumers always see a complete
+/// message. `text` and `bytes` alias the producing WsClient's frag_buf
+/// and are valid only until the next data frame — clone to retain.
 type WsMessage {
-    kind: String = "text";
+    /// Message kind: None (nothing received yet) | Text | Binary | Ping | Pong | Close.
+    kind: WsMsgKind = WsMsgKind::None;
     text: StringView = "";
     bytes: BytesView = b"";
 }
 
-// WsLogEvent — structured trace event emitted by WsClient at
-// every meaningful I/O step. Wired through the WsLogger interface
-// param; the lib emits these unconditionally, the sink decides
-// what to do with them.
-//
-// `phase` is the discriminator. Values used today:
-//
-//   "dial"      — pre/post TCP connect
-//   "tls"       — pre/post TLS handshake
-//   "handshake" — WS HTTP upgrade request / response
-//   "recv"      — each recv_into syscall result (bytes count)
-//   "send"      — each outbound frame (opcode + payload bytes)
-//   "frame"     — each parsed inbound frame (opcode + payload bytes)
-//   "close"     — graceful or abrupt close
-//   "error"     — every path that writes to self.last_error
-//                 mirrors here so a logger sink sees them too
-//
-// `bytes` carries a byte count for recv/send/frame, 0 elsewhere.
-// `op` carries the RFC 6455 opcode (0x0..0xA) for send/frame
-// events, -1 elsewhere.
+/// Structured trace event emitted by WsClient at every meaningful I/O step.
+/// `bytes` is the byte count carried by recv/send/frame events (0 otherwise);
+/// `op` is the frame opcode for send/frame events (`WsOpcode::None` elsewhere).
 type WsLogEvent {
-    phase: String = "";
+    /// Event phase: Dial | Tls | Handshake | Recv | Send | Frame | Close | Error.
+    phase: WsPhase = WsPhase::None;
     detail: String = "";
-    bytes: Int = 0;
-    op: Int = -1;
+    /// Byte count for recv / send / frame events; 0B on the other phases.
+    bytes: ByteCount = 0B;
+    /// Frame opcode for send / frame events; `WsOpcode::None` elsewhere.
+    op: WsOpcode = WsOpcode::None;
 }
 
-// WsLogger — single-method interface satisfied by any locus
-// declaring `fn on_event(e: WsLogEvent)`. Caller-injected on
-// WsClient's `logger` param. The lib fires events unconditionally;
-// the sink chooses to print, batch, route to /metrics, drop, etc.
+/// Single-method interface satisfied by any locus declaring
+/// `fn on_event(e: WsLogEvent)`; injected as WsClient's `logger` param.
 interface WsLogger {
+    /// Receive one WsClient trace event.
     fn on_event(e: WsLogEvent);
 }
 
-// WsError — failure modes the client surfaces through
-// `self.last_error`. Read by the owner after read_msg / open
-// / send_* returns false.
-//
-//   "handshake"      — HTTP upgrade refused or URL malformed.
-//   "io"             — recv / send returned an unexpected error,
-//                      or connection lost mid-stream.
-//   "framing"        — peer sent a malformed WebSocket frame.
-//   "close"          — peer initiated graceful close (only
-//                      surfaces when `auto_reconnect = false`).
-//   "timeout"        — a recv deadline fired: no handshake
-//                      response within `pong_timeout`, or the
-//                      peer went silent past `ping_interval` and
-//                      then failed to answer the liveness ping
-//                      within `pong_timeout` (peer presumed
-//                      dead; only surfaces from read_msg when
-//                      `auto_reconnect = false`).
-//   "max_retries"    — auto-reconnect gave up after exhausting
-//                      `max_retries`.
+/// Failure modes the client surfaces through `self.last_error`, read after
+/// read_msg / open / send_* returns false; `detail` is the diagnostic.
 type WsError {
-    kind: String = "";
+    /// Which failure this is: None | Io | Handshake | Framing | Close | Timeout | MaxRetries.
+    kind: WsErrKind = WsErrKind::None;
     detail: String = "";
 }

@@ -3,15 +3,18 @@
 // Demonstrates the shape consumers will use against the
 // `pond/agent/llm` (alias `llm`) surface:
 //
-//   1. Construct AnthropicClient (or OpenAiClient — symmetric).
+//   1. Construct AnthropicClient (or OpenAiClient — symmetric) with a
+//      sealed `credential: std::secret::Credential` — the API key's
+//      only home; it is never read into a String here and is revealed
+//      only into the one wire send.
 //   2. Build an LlmRequest with a small prompt.
 //   3. Call client.complete(req) — a fallible(LlmError) method.
 //   4. Disposition the value channel with `or` to distinguish
-//      success vs the common failure modes (missing api_key,
-//      unsupported scheme, http error envelope). `run()` is a
-//      lifecycle method (non-fallible), so we substitute an
-//      empty-defaults LlmResponse and read the diagnosis from a
-//      local error sink.
+//      success vs the common failure modes (missing_api_key when the
+//      credential is not ready, unsupported scheme, http error
+//      envelope). `run()` is a lifecycle method (non-fallible), so we
+//      substitute an empty-defaults LlmResponse and read the diagnosis
+//      from a local error sink.
 //
 // Vendored normally the import looks like:
 //
@@ -22,31 +25,33 @@
 // Status (2026-05-18): TLS shipped upstream (e9a99df) and the
 // lib's wire-up landed in the same sweep. `base_url` accepts
 // both `http://` and `https://` schemes — point at
-// `https://api.anthropic.com` with a real `ANTHROPIC_API_KEY`
-// for a live round-trip, or keep the default
-// `http://localhost:1234` for the local-proxy workflow (LM
-// Studio's OpenAI-compatible server, llama.cpp's HTTP server,
-// Ollama with `--openai-host`, etc.). With no proxy and no
-// `PROXY_BASE_URL` override the demo reports `connect_failed`
-// and exits — which is the contract.
+// `https://api.anthropic.com` with a vault/env credential for a live
+// round-trip, or keep the default `http://localhost:1234` for the
+// local-proxy workflow (LM Studio's OpenAI-compatible server,
+// llama.cpp's HTTP server, Ollama with `--openai-host`, etc.). With
+// no proxy and no override the demo reports `connect_failed` and
+// exits — which is the contract.
 
 import "../.." as llm;
 
 locus EchoCompletion {
     params {
-        // Use env vars if present so a real key + a real
-        // (TLS-terminated) proxy upstream can be wired without
-        // changing source. Defaults fall back to the local-
-        // proxy shape documented in the README.
-        api_key: String = "";
+        // The key never passes through a String here (0.55 cut):
+        // `credential` is a sealed std::secret::Credential naming a
+        // source (`vault:`, `env_var:`), revealed only into the one
+        // wire send. The default reads ANTHROPIC_API_KEY; unset, the
+        // credential is not ready and complete() fails `missing_api_key`,
+        // which the error sink reports below.
+        credential: std::secret::Credential =
+            std::secret::Credential { env_var: "ANTHROPIC_API_KEY" };
         base_url: String = "http://localhost:1234";
         model: String = "claude-opus-4-7";
         prompt: String = "Say hello in 3 words.";
 
-        // Error sink for the fallible complete() call. `run()`
-        // is a lifecycle method (can't be fallible), so we
-        // disposition complete()'s value channel with `or
-        // self.__on_err(err)` and read the diagnosis back here.
+        // Error sink for the fallible complete() call. `run()` is a
+        // lifecycle method (can't be fallible), so we disposition
+        // complete()'s value channel with `or self.__on_err(err)`
+        // and read the diagnosis back here.
         err_kind: String = "";
         err_status: Int = 0;
         err_detail: String = "";
@@ -56,7 +61,7 @@ locus EchoCompletion {
     // LlmError into the sink params and returns an empty-defaults
     // LlmResponse as the substitute value for the value channel.
     fn __on_err(e: llm::LlmError) -> llm::LlmResponse {
-        self.err_kind = e.kind;
+        self.err_kind = llm::LlmErrKind::name(e.kind);
         self.err_status = e.status;
         self.err_detail = e.detail;
         return llm::LlmResponse { };
@@ -65,22 +70,13 @@ locus EchoCompletion {
     run() {
         // Resolve overrides from env. Empty env values keep
         // the param defaults.
-        let mut key = self.api_key;
         let mut url = self.base_url;
         let mut model = self.model;
-        if std::env::var_exists("ANTHROPIC_API_KEY") {
-            key = std::env::var("ANTHROPIC_API_KEY");
-        }
         if std::env::var_exists("PROXY_BASE_URL") {
             url = std::env::var("PROXY_BASE_URL");
         }
         if std::env::var_exists("LLM_MODEL") {
             model = std::env::var("LLM_MODEL");
-        }
-        if len(key) == 0 {
-            // Fallback "key" the local-proxy will accept. Real
-            // Anthropic API needs a real key + real TLS.
-            key = "demo-key";
         }
 
         println("echo-completion: dialing ", url);
@@ -88,7 +84,7 @@ locus EchoCompletion {
         println("echo-completion: prompt   ", self.prompt);
 
         let client = llm::AnthropicClient {
-            api_key: key,
+            credential: self.credential,
             base_url: url,
             default_model: model
         };
@@ -102,7 +98,7 @@ locus EchoCompletion {
             temperature: 0.7
         };
         req.messages.push(llm::LlmMsg {
-            role: "user",
+            role: llm::Role::User,
             content: self.prompt
         }) or raise;
 
@@ -116,7 +112,8 @@ locus EchoCompletion {
             println("echo-completion: (see README for the local-proxy / HTTPS workaround)");
         } else {
             println("echo-completion: response text   = ", resp.text);
-            println("echo-completion: stop_reason     = ", resp.stop_reason);
+            println("echo-completion: stop_reason     = ",
+                llm::StopReason::name(resp.stop_reason));
             println("echo-completion: input_tokens    = ", resp.input_tokens);
             println("echo-completion: output_tokens   = ", resp.output_tokens);
         }

@@ -6,25 +6,49 @@
 // two-channel-rule rationale, and the literal-subject bus note;
 // this file just instantiates the same pattern against the
 // OpenAI endpoint.
+//
+// Breaking cut (hale 0.55, 2026-12-21): the bare `api_key: String`
+// param and every non-secret free-fn path built around it are gone.
+// OpenAiClient is `@sealed` and its ONLY key input is
+// `credential: std::secret::Credential`; the key is revealed only
+// into the one wire send (spec/semantics.md § "@sealed and a
+// revealed secret"). `missing_api_key` is raised when the credential
+// is not ready — the revealed text itself is never branched on.
 
-locus OpenAiClient {
+/// OpenAI HTTP client mirroring AnthropicClient: `complete()` for a
+/// one-shot completion and `stream()` for SSE deltas published on the
+/// `agent.llm.chunk` / `agent.llm.done` subjects. Sealed: the API key
+/// lives only in `credential` and is revealed straight into the wire
+/// send.
+@sealed locus OpenAiClient {
     params {
-        api_key: String = "";
+        /// Base URL of the OpenAI API (http or https).
         base_url: String = "https://api.openai.com";
+        /// Model used when `req.model` is empty.
         default_model: String = "gpt-4o";
-        max_body: Int = 16777216;
-        // the TLS an https base_url is dialed with (std::io::tls::Options):
-        // key-exchange groups (hybrid post-quantum first where the linked
-        // OpenSSL has them), minimum version, the CA to verify the server
-        // against instead of the system's, a client certificate and key,
-        // ALPN. TLS 1.2 at least, as before (`llm_default_tls`).
+        /// Response-size cap (default 16MiB = 16777216 B); divided by
+        /// `1B` at the raw socket recv boundary.
+        max_body: ByteCount = 16MiB;
+        /// The TLS an https base_url is dialed with (std::io::tls::Options):
+        /// key-exchange groups (hybrid post-quantum first where the linked
+        /// OpenSSL has them), minimum version, the CA to verify the server
+        /// against instead of the system's, a client certificate and key,
+        /// ALPN. TLS 1.2 at least, as before (`llm_default_tls`).
         tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
+        /// The OpenAI API key for the `Authorization: Bearer` header,
+        /// sealed: never read into a String here, revealed only into the
+        /// one wire send. Not `ready()` fails `complete` with
+        /// `missing_api_key`.
+        credential: std::secret::Credential = std::secret::Credential { };
     }
     bus {
         publish "agent.llm.chunk" of type LlmChunkMsg;
         publish "agent.llm.done" of type LlmDoneMsg;
     }
 
+    /// Non-streaming completion: POST the request to the OpenAI
+    /// `/v1/chat/completions` endpoint and return the parsed
+    /// LlmResponse. Fails with LlmError (bad_url / http / vendor_error).
     fn complete(req: LlmRequest) -> LlmResponse fallible(LlmError) {
         // bounded migration (2026-07-02): default the model
         // in place — LlmRequest is a pointer-shaped value, and
@@ -32,8 +56,15 @@ locus OpenAiClient {
         if len(req.model) == 0 {
             req.model = self.default_model;
         }
-        return openai_complete_with(
-            self.api_key,
+        if !self.credential.ready() {
+            fail LlmError {
+                kind: LlmErrKind::MissingApiKey,
+                status: 0,
+                detail: "OpenAiClient: credential is not ready"
+            };
+        }
+        return __openai_complete(
+            self.credential.reveal_text(),
             self.base_url,
             req,
             self.max_body,
@@ -41,6 +72,10 @@ locus OpenAiClient {
         ) or raise;
     }
 
+    /// Streaming completion: walk the SSE body and publish one
+    /// `agent.llm.chunk` per text delta and a final `agent.llm.done`
+    /// with the assembled LlmResponse. Returns `()` — on failure a
+    /// sentinel `LlmDone` (empty LlmResponse) is published.
     fn stream(req: LlmRequest) {
         // bounded migration (2026-07-02): default the model
         // in place — LlmRequest is a pointer-shaped value, and
@@ -48,19 +83,23 @@ locus OpenAiClient {
         if len(req.model) == 0 {
             req.model = self.default_model;
         }
-        let body = __openai_fetch_sse(
-            self.api_key,
-            self.base_url,
-            req,
-            self.max_body,
-            self.tls_options
-        ) or "__SSE_FAIL";
+        let body = if self.credential.ready() {
+            __openai_fetch_sse(
+                self.credential.reveal_text(),
+                self.base_url,
+                req,
+                self.max_body,
+                self.tls_options
+            ) or "__SSE_FAIL"
+        } else {
+            "__SSE_FAIL"
+        };
         if body == "__SSE_FAIL" {
             "agent.llm.done" <- LlmDoneMsg { payload: LlmResponse { } };
         } else {
             let mut buf = SseBuffer { buf: body, done: false };
             let text_buf = std::str::builder_new();
-            let mut stop_reason = "";
+            let mut stop_reason = StopReason::Other("");
             while !buf.done {
                 let step = next_data_line(buf);
                 buf = step.remaining;
@@ -75,7 +114,7 @@ locus OpenAiClient {
                 }
                 let sr = extract_openai_stop_reason(step.line);
                 if len(sr) > 0 {
-                    stop_reason = sr;
+                    stop_reason = __stop_reason(sr);
                 }
             }
             let resp = LlmResponse {
@@ -91,76 +130,61 @@ locus OpenAiClient {
 
 // ===== free-fn kernels ================================================
 //
-// `openai_complete` is the fallible free-fn entry point.
-// OpenAiClient's complete() method wraps it. Same body, same
-// error type — different channel (value vs structural).
+// `__openai_complete` is the ONE fallible kernel; the sealed
+// OpenAiClient.complete() method reveals its credential straight into
+// it. The wire is assembled in two halves around the
+// `Authorization: Bearer` line (__openai_http_pre / __openai_http_post)
+// so the revealed key goes into the one statement that sends it, with
+// no intermediate let-bound String.
 
-// OpenAI's HTTP wire boilerplate. Only differs from Anthropic's
-// in the Authorization header + path; no api-version header.
-fn __openai_build_http(
-    api_key: String,
+fn __openai_http_pre(
     host: String,
     port: Int,
     path: String,
-    body_json: String,
-    streaming: Bool
+    body_len: Int
 ) -> String {
-    let body_len = len(body_json);
-    let mut accept_header = "Accept: application/json\r\n";
-    if streaming {
-        accept_header = "Accept: text/event-stream\r\n";
-    }
     return "POST " + path + " HTTP/1.1\r\n"
         + "Host: " + host + ":" + to_string(port) + "\r\n"
         + "User-Agent: pond/agent-llm 0.1\r\n"
         + "Content-Type: application/json\r\n"
         + "Content-Length: " + to_string(body_len) + "\r\n"
-        + "Connection: close\r\n"
-        + "Authorization: Bearer " + api_key + "\r\n"
-        + accept_header
-        + "\r\n"
-        + body_json;
+        + "Connection: close\r\n";
 }
 
-fn openai_complete(
-    api_key: String,
-    base_url: String,
-    req: LlmRequest,
-    max_body: Int
-) -> LlmResponse fallible(LlmError) {
-    return openai_complete_with(api_key, base_url, req, max_body, llm_default_tls()) or raise;
+fn __openai_http_post(body_json: String, streaming: Bool) -> String {
+    let mut accept_header = "Accept: application/json\r\n";
+    if streaming {
+        accept_header = "Accept: text/event-stream\r\n";
+    }
+    return accept_header + "\r\n" + body_json;
 }
 
-/// `openai_complete`, its https dial made with `tls` (std::io::tls::Options).
-fn openai_complete_with(
-    api_key: String,
+// `__openai_complete` — the ONE non-streaming kernel. `api_key`
+// arrives revealed from a `std::secret::Credential` and is put on the
+// wire in the one statement that sends it. No `len(api_key)` check —
+// branching on a secret is forbidden; the caller checked
+// `credential.ready()`.
+fn __openai_complete(
+    @secret api_key: String,
     base_url: String,
     req: LlmRequest,
-    max_body: Int,
+    max_body: ByteCount,
     tls: std::io::tls::Options
 ) -> LlmResponse fallible(LlmError) {
-    if len(api_key) == 0 {
-        fail LlmError {
-            kind: "missing_api_key",
-            status: 0,
-            detail: "OpenAiClient: api_key must be non-empty"
-        };
-    }
     let u = __parse_base_url(base_url) or raise;
     let s = __connect_or_llm_err(u.scheme, u.host, u.port, tls) or raise;
 
     let body_json = __build_openai_body(req, false);
-    let wire = __openai_build_http(
-        api_key, u.host, u.port, "/v1/chat/completions", body_json, false
-    );
-    let _ = __stream_send(s, wire);
+    let pre = __openai_http_pre(u.host, u.port, "/v1/chat/completions", len(body_json));
+    let post = __openai_http_post(body_json, false);
+    let _ = __stream_send_secret(s, pre + "Authorization: Bearer " + api_key + "\r\n" + post);
 
-    let raw = __drain_stream(s, max_body);
+    let raw = __drain_stream(s, max_body / 1B);
     let _close = __stream_close(s);
     let split = __split_http(raw);
     if split.status <= 0 {
         fail LlmError {
-            kind: "http",
+            kind: LlmErrKind::Http,
             status: 0,
             detail: "unparseable response"
         };
@@ -168,7 +192,7 @@ fn openai_complete_with(
     if split.status >= 400 {
         let detail = __extract_error_detail(split.body);
         fail LlmError {
-            kind: "vendor_error",
+            kind: LlmErrKind::VendorError,
             status: split.status,
             detail: detail
         };
@@ -176,39 +200,32 @@ fn openai_complete_with(
     return __parse_openai_response(split.body);
 }
 
-// __openai_fetch_sse — fallible half of the OpenAI streaming
-// surface. See anthropic.hl's __anthropic_fetch_sse for the
-// matching shape + the "eager-buffering deviation" friction
-// note that applies to both vendors.
+// __openai_fetch_sse — the ONE streaming-kernel half of the OpenAI
+// surface. See anthropic.hl's __anthropic_fetch_sse for the matching
+// shape + the "eager-buffering deviation" friction note that applies
+// to both vendors. The key arrives revealed from the sealed credential
+// and goes into the one wire send.
 fn __openai_fetch_sse(
-    api_key: String,
+    @secret api_key: String,
     base_url: String,
     req: LlmRequest,
-    max_body: Int,
+    max_body: ByteCount,
     tls: std::io::tls::Options
 ) -> String fallible(LlmError) {
-    if len(api_key) == 0 {
-        fail LlmError {
-            kind: "missing_api_key",
-            status: 0,
-            detail: "OpenAiClient: api_key must be non-empty"
-        };
-    }
     let u = __parse_base_url(base_url) or raise;
     let s = __connect_or_llm_err(u.scheme, u.host, u.port, tls) or raise;
 
     let body_json = __build_openai_body(req, true);
-    let wire = __openai_build_http(
-        api_key, u.host, u.port, "/v1/chat/completions", body_json, true
-    );
-    let _ = __stream_send(s, wire);
+    let pre = __openai_http_pre(u.host, u.port, "/v1/chat/completions", len(body_json));
+    let post = __openai_http_post(body_json, true);
+    let _ = __stream_send_secret(s, pre + "Authorization: Bearer " + api_key + "\r\n" + post);
 
-    let raw = __drain_stream(s, max_body);
+    let raw = __drain_stream(s, max_body / 1B);
     let _close = __stream_close(s);
     let split = __split_http(raw);
     if split.status <= 0 {
         fail LlmError {
-            kind: "http",
+            kind: LlmErrKind::Http,
             status: 0,
             detail: "unparseable response"
         };
@@ -216,7 +233,7 @@ fn __openai_fetch_sse(
     if split.status >= 400 {
         let detail = __extract_error_detail(split.body);
         fail LlmError {
-            kind: "vendor_error",
+            kind: LlmErrKind::VendorError,
             status: split.status,
             detail: detail
         };

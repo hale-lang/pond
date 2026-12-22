@@ -16,8 +16,10 @@ tree, batch and export to OTLP, fan out to multiple backends, etc.
 ```hale
 type SpanId { id: String; }
 type Span   { id: SpanId; parent: SpanId; name: String;
-              start_ns: Int; end_ns: Int; attrs: String; }
-type TraceError { kind: String; detail: String; }
+              start: Duration; end: Duration; attrs: String; }
+@wire_case(snake)
+type TraceErrKind = enum { None, Io, Non2xx };   // wire: "none"|"io"|"non2xx"
+type TraceError { kind: TraceErrKind; detail: String; }
 
 locus Tracer {
     params { service_name: String = "pond-tracing"; }
@@ -84,7 +86,7 @@ locus TracePrinter {
     }
 
     fn on_span(s: trace::Span) {
-        let dur_ns = s.end_ns - s.start_ns;
+        let dur_ns = (s.end - s.start) / 1ns;
         println(s.name, "  parent=", s.parent.id,
                 "  dur=", to_string(dur_ns), "ns");
     }
@@ -119,38 +121,41 @@ tr.export_otlp("http://collector:4318/v1/traces") or handle_export(err);
 
 - Success (2xx) clears the export buffer; an empty buffer is a
   no-op success.
-- `TraceError { kind: "io" }` — transport failure (the underlying
-  `std::http::HttpError` is folded into `detail`); the buffer is
-  kept, so a retry re-sends the same batch.
-- `TraceError { kind: "non_2xx" }` — the collector answered
+- `TraceError { kind: TraceErrKind::Io }` — transport failure (the
+  underlying `std::http::HttpError` is folded into `detail`); the
+  buffer is kept, so a retry re-sends the same batch.
+- `TraceError { kind: TraceErrKind::Non2xx }` — the collector answered
   outside 200..299; buffer kept.
+
+The wire spelling of `TraceErrKind` is snake_case — round-trip a
+logged tag with `trace::TraceErrKind::parse(s)` /
+`trace::TraceErrKind::name(v)`.
 
 The body is a *simplified* OTLP shape (flattened
 `{service, spans[]}` with OTLP's per-span field names) —
 permissive collectors ingest it; protocol-perfect nesting is a
 v1.x followup (see `FRICTION.log` "span counts and trace ids").
 
-**Vendoring:** since 2026-08-04 the transport is the stdlib
-client, so `pond/http` is NOT needed — vendor `pond/tracing`
-(plus `pond/_util`) alone. (Before that date the lib imported
-`../http/client` and consumers had to vendor `pond/http` too.)
+**Vendoring:** the transport is the stdlib client, so vendor
+`pond/tracing` (plus `pond/_util`) alone.
 
 ## Files
 
 | File | What it holds |
 |------|---------------|
-| `types.hl`  | `SpanId` + `Span` + `TraceError` shape records. |
-| `tracer.hl` | `topic SpanCompleted` decl + `Tracer` locus + `__build_otlp_json` / `__raise_transport` helpers (row/duration helpers live in `pond/_util/{rowbuf,duration_int}`). |
+| `types.hl`  | `SpanId` + `Span` + `TraceError` shape records and the `TraceErrKind` wire_case enum. |
+| `tracer.hl` | `topic SpanCompleted` decl + `Tracer` locus + `__build_otlp_json` / `__raise_transport` helpers (row helpers live in `pond/_util/rowbuf`; timestamps are native `Duration` from `std::time::monotonic()`). |
 | `examples/trace-tree/main.hl` | Demo: outer span + nested inner span + tree printer subscriber. |
 
 ## Catalog placement
 
-- `SpanId`, `Span`, `TraceError` — pattern 5 (shape type).
+- `SpanId`, `Span`, `TraceError` — pattern 5 (shape type);
+  `TraceErrKind` — closed set as a `@wire_case(snake)` enum.
 - `Tracer` — pattern 3 (service locus, bus publisher, long-lived
   state-bearing).
 - `__build_otlp_json`, `__raise_transport` — pattern 6 (free fn).
-  The former row/duration helpers were lifted into
-  `pond/_util/rowbuf` and `pond/_util/duration_int`.
+  The former row helpers were lifted into `pond/_util/rowbuf`; the
+  duration math is native (`std::time::monotonic()` Duration).
 
 ## Verification
 
@@ -161,8 +166,8 @@ hale build \
 
 The library type-checks cleanly. The bare-lib build fails at
 codegen with "program has no `fn main()`" (same outcome
-`pond/subprocess/`, `pond/http/client/`, `pond/math/stats/` etc.
-see — Hale's codegen-v0 doesn't ship a `--lib` mode). The
+`pond/subprocess/`, `pond/math/stats/` etc. see — Hale's
+codegen-v0 doesn't ship a `--lib` mode). The
 end-to-end verification path is the example build:
 
 ```bash
@@ -188,9 +193,9 @@ demo prints a `FAIL:` line before exiting.
 ## Cross-cutting
 
 - Span timestamps use `std::time::monotonic()` per the assignment.
-  Duration is stored as `Int` ns in the public `Span` record (the
-  contract type); the lib bridges the Duration → Int gap via
-  `pond/_util/duration_int`.
+  `Span.start` / `Span.end` carry native `Duration` readings; the
+  packed export rows store whole nanoseconds and convert via
+  `s.start / 1ns` / `s.end / 1ns` at the OTLP JSON boundary.
 - Two-channel rule (v0.8.1 #24 v0.2): `start_span` / `end_span` /
   `add_attr` are infallible per contract; `export_otlp` carries
   `fallible(TraceError)` directly. The pre-v0.8.1 `last_error_*`

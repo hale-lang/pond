@@ -7,33 +7,93 @@
 // Surface contract: pond/CONTRACTS.md § pond/agent/llm/. Field
 // shapes match the contract verbatim.
 
-// LlmRequest — the prompt + decoding parameters fed to either
-// vendor.
-//
-// `system` carries the system-prompt as a plain String (empty
-// string = no system prompt). `messages` is a bounded list of
-// `LlmMsg` (2026-07-02, bounded[T; N] migration — previously a
-// tab-separated "role\tcontent" stream; the TSV idiom is
-// retired, and content may now contain tabs). Roles are "user" /
-// "assistant" / "system". Capacity 128 bounds one request's
-// message count; push overflow is the caller's `or` arm to
-// handle (drop-oldest, fail, etc.). The wire-format adapters in
-// anthropic.hl / openai.hl walk the list into the vendor's
-// preferred shape.
-//
-// `max_tokens` and `temperature` are decoding knobs. `<= 0` for
-// max_tokens means "use the vendor default"; the wire-format
-// adapter skips emitting the field in that case. `temperature`
-// follows the vendor's range (Anthropic: 0..1, OpenAI: 0..2);
-// both accept the field verbatim.
-// LlmMsg — one chat message in an LlmRequest. Local shape (no
-// cross-lib dependency on pond/agent/conversation::Message —
-// that type also carries `ts`, which the vendors don't take).
+// Response-size cap units (breaking cut, 0.55): a client's `max_body`
+// is a `ByteCount` in bytes, not a bare Int.
+unit B;
+unit KiB = 1024 B;
+unit MiB = 1048576 B;
+
+/// A byte count (`AnthropicClient.max_body` / `OpenAiClient.max_body`):
+/// `16MiB` is 16777216 B; divide by `1B` at a raw socket recv boundary.
+type ByteCount = quantity Int in B;
+
+@wire_case(snake)
+/// The role a turn is spoken by, on the wire as the vendors' own
+/// snake spelling. `Other(String)` keeps a role this library does not
+/// model (a proxy or gateway role, say) verbatim instead of failing
+/// the parse.
+type Role = enum {
+    /// The instruction turn: sets behaviour for the whole conversation.
+    System,
+    /// A turn from the asker.
+    User,
+    /// A reply from the assistant.
+    Assistant,
+    /// The result of a tool call.
+    Tool,
+    /// A role this library does not model; carries the raw wire string.
+    Other(String) `json:",other"`
+};
+
+@wire_case(snake)
+/// Why generation stopped, in the vendors' own snake spelling. Both
+/// Anthropic (`end_turn` / `max_tokens` / `stop_sequence` / `tool_use`)
+/// and OpenAI (`stop` / `length` / `tool_calls`) fold onto these
+/// variants; `Other(String)` keeps a reason this library does not
+/// model verbatim. An empty wire field stays `Other("")`.
+type StopReason = enum {
+    /// The assistant produced a complete reply (Anthropic `end_turn`,
+    /// OpenAI `stop`).
+    EndTurn,
+    /// Generation hit the requested token ceiling (Anthropic
+    /// `max_tokens`, OpenAI `length`).
+    MaxTokens,
+    /// A stop sequence was matched (Anthropic `stop_sequence`).
+    StopSequence,
+    /// The model asked for a tool call (Anthropic `tool_use`, OpenAI
+    /// `tool_calls`).
+    ToolUse,
+    /// A finish reason this library does not model; carries the raw
+    /// wire string.
+    Other(String) `json:",other"`
+};
+
+@wire_case(snake)
+/// Which kind of LLM failure happened, so a caller can branch on the
+/// failure without parsing the detail string. The wire spelling is the
+/// snake form of each variant name.
+type LlmErrKind = enum {
+    /// The base_url could not be parsed, or carried an unsupported
+    /// scheme.
+    BadUrl,
+    /// Connect / TLS / response-parse failure: the request never got a
+    /// usable answer.
+    Http,
+    /// The vendor answered 2xx but the body is not the shape it
+    /// promised.
+    ParseFailed,
+    /// The client's `credential` is not ready, so no key exists to
+    /// send.
+    MissingApiKey,
+    /// The vendor answered non-2xx; `status` carries the code and
+    /// `detail` the envelope's error.message.
+    VendorError,
+    /// A failure this library does not model; carries the raw string.
+    Other(String) `json:",other"`
+};
+
+/// One chat message in an LlmRequest. Local shape (no dependency on
+/// pond/agent/conversation::Message — that type also carries `ts`,
+/// which the vendors don't take). `role` is the typed turn role.
 type LlmMsg {
-    role: String = "";
+    role: Role = Role::User;
     content: String = "";
 }
 
+/// The prompt + decoding parameters fed to either vendor. `system` is
+/// the system prompt (empty = none); `messages` is a bounded list (128)
+/// of LlmMsg; `max_tokens` <= 0 means "vendor default" (skipped on the
+/// wire); `temperature` is passed verbatim (Anthropic 0..1, OpenAI 0..2).
 type LlmRequest {
     model: String = "";
     system: String = "";
@@ -42,43 +102,24 @@ type LlmRequest {
     temperature: Float = 1.0;
 }
 
-// LlmResponse — the parsed response from a completion call.
-//
-// `text` is the concatenated assistant text (across all content
-// blocks for Anthropic; the single message.content for OpenAI).
-// `stop_reason` is the vendor's reason tag verbatim
-// ("end_turn", "max_tokens", "stop_sequence" for Anthropic;
-// "stop", "length", "tool_calls" for OpenAI). Token counts are
-// surfaced from the vendor's usage block; 0 if the vendor
-// didn't include them.
+/// The parsed response from a completion call. `text` is the assistant
+/// text (across content blocks for Anthropic; message.content for
+/// OpenAI); `stop_reason` is the typed finish reason (an absent wire
+/// field stays `StopReason::Other("")`); token counts come from the
+/// vendor's usage block (0 if not included).
 type LlmResponse {
     text: String = "";
-    stop_reason: String = "";
+    stop_reason: StopReason = StopReason::Other("");
     input_tokens: Int = 0;
     output_tokens: Int = 0;
 }
 
-// LlmError — the single fallible(LlmError) payload for every
-// fallible surface in this lib. Per the cross-cutting contract:
-// one type per lib, `kind` disambiguates.
-//
-// kind values:
-//   "bad_url"           — base_url didn't parse (includes the
-//                         "unsupported scheme" case — only http
-//                         and https are accepted)
-//   "http"              — underlying HTTP/TLS request failed (status is
-//                         the HTTP status if known; 0 if pre-connect)
-//   "parse_failed"      — JSON response parse couldn't extract fields
-//   "missing_api_key"   — api_key param is empty
-//   "vendor_error"      — vendor returned a non-2xx with a parseable
-//                         JSON error envelope; detail carries the
-//                         vendor's `error.message` field
-//
-// `status` carries the HTTP status code when the failure came
-// from a post-connect error envelope; 0 otherwise. `detail` is
-// the human-readable explanation.
+/// The single fallible(LlmError) payload for every fallible surface in
+/// this lib. `kind` says which kind of failure this is — branch on it,
+/// not on `detail`. `status` carries the HTTP status code when known,
+/// 0 otherwise.
 type LlmError {
-    kind: String = "";
+    kind: LlmErrKind = LlmErrKind::Http;
     status: Int = 0;
     detail: String = "";
 }

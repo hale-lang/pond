@@ -67,8 +67,12 @@ store.add("x", v, "meta") or discard;
 let rows = store.search(q, 3) or emb::Rows { csv: "" };
 ```
 
-`EmbError.kind` is one of `"dim_mismatch"`, `"bad_k"`,
-`"zero_magnitude"`, `"not_found"`.
+`EmbError.kind` is a closed `@wire_case(snake)` enum (`EmbErrKind`,
+`EmbErrKind::parse(s)` / `EmbErrKind::name(v)` — snake wire spelling):
+`EmbErrKind::DimMismatch`, `EmbErrKind::BadK`,
+`EmbErrKind::ZeroMagnitude`, `EmbErrKind::NotFound` (and
+`EmbErrKind::None` for "no error"). An unknown tag cannot be
+constructed.
 
 ## Result shape — `Rows`
 

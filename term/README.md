@@ -24,24 +24,26 @@ import "vendor/pond/term" as term;
 
 ```hale
 // caps.hl — environment-derived color profile
-fn detect_profile() -> Int;          // 0 plain / 1 ansi16 / 2 ansi256 / 3 truecolor
-fn profile_name(p: Int) -> String;
-const PROFILE_NONE / PROFILE_ANSI16 / PROFILE_ANSI256 / PROFILE_TRUECOLOR: Int;
+// ColorProfile: @wire_case(snake) enum { Auto, Ascii, Ansi16, Ansi256, TrueColor }
+//   (ColorProfile::parse(s) / ColorProfile::name(v); wire "true_color" etc.)
+fn detect_profile() -> ColorProfile;         // never Auto; reads NO_COLOR/TERM/...
+fn profile_name(p: ColorProfile) -> String;  // the enum's wire spelling
+fn resolve_profile(p: ColorProfile) -> ColorProfile; // Auto -> detect_profile()
 
 // style.hl — styled text
 type Style { fg: Int = -1; bg: Int = -1; bold/dim/italic/underline/reverse/strike: Bool; }
 fn rgb(r: Int, g: Int, b: Int) -> Int;       // truecolor encoding for Style.fg/bg
 locus Styler {                               // namespace lotus; profile-aware
-    params { profile: Int = 3; }
+    params { profile: ColorProfile = ColorProfile::Auto; }
     fn apply(st: Style, s: String) -> String;   // wrap + reset
     fn prefix(st: Style) -> String;             // SGR prefix only
 }
-fn style_apply(profile, st, s) -> String;    // free-fn core Styler delegates to
-fn style_prefix(profile, st) -> String;
+fn style_apply(profile: ColorProfile, st, s) -> String;  // free-fn core Styler delegates to
+fn style_prefix(profile: ColorProfile, st) -> String;
 
 // console.hl — the stylized println (one instance per app)
 locus Console {
-    params { profile: Int = -1;              // -1 = detect at birth
+    params { profile: ColorProfile = ColorProfile::Auto; // Auto = detect at paint
              out_width: Int = 0; }           // 0 = probe (fallback 60)
     fn title(s) / rule(label) / kv(key, value) / bullet(s);
     fn info(s) / success(s);                 // stdout
@@ -65,7 +67,7 @@ fn is_tty(fd: Int) -> Bool;
 fn width() -> Int;                           // 0 when not a tty
 fn height() -> Int;
 fn write_raw(s: String) -> Int;              // single write(2), bypasses _IOLBF
-fn read_byte(timeout_ms: Int) -> Int;        // 0..255 byte / -1 timeout / -2 EOF
+fn read_byte(timeout: Duration) -> Int;      // 0..255 byte / -1 timeout / -2 EOF
 locus RawMode {                              // birth enables, dissolve restores
     fn is_active() -> Bool;
 }
@@ -90,7 +92,7 @@ fn main() {
 
 Console is the upgrade for the stdout lane `std::log` doesn't
 cover — your program's own output. The two sinks compose:
-`logfmt::ConsoleSink` colors what Loggers publish on `log.**`,
+`std::log::ConsoleSink` colors what Loggers publish on `log.**`,
 `term::Console` colors what the app itself says. Both honor
 NO_COLOR and degrade to clean plain text when piped.
 
@@ -122,7 +124,7 @@ branch on capability.
 fn read_one_key() -> Int {
     let raw = term::RawMode { };          // birth: termios raw
     if !raw.is_active() { return -2; }    // piped stdin — degrade
-    return term::read_byte(5000);
+    return term::read_byte(5s);
     // scope exit → dissolve → termios restored
 }
 ```
@@ -146,6 +148,23 @@ One `Int` axis (no parametric color type, per pond convention):
 `-1` = terminal default, `0..255` = ANSI palette index,
 `16777216 + (r<<16|g<<8|b)` = truecolor (build via
 `term::rgb(r, g, b)`).
+
+## Strong types (hale 0.55.1)
+
+The color-depth vocabulary is the `@wire_case(snake)` enum
+`term::ColorProfile` — `Console.profile` and `Styler.profile` take
+it, not a magic Int:
+
+| type | shape | where |
+|---|---|---|
+| `ColorProfile` | `@wire_case(snake)` enum `{ Auto, Ascii, Ansi16, Ansi256, TrueColor }` | `Console.profile`, `Styler.profile`, `detect_profile()`, `profile_name()`, `style_apply` / `style_prefix` / `fit_color` |
+
+`ColorProfile::parse(s)` / `ColorProfile::name(v)` round-trip the
+snake wire spelling (`auto`, `ascii`, `ansi16`, `ansi256`,
+`true_color`), so an unknown profile cannot be constructed; `Auto`
+resolves from the environment (`detect_profile()`) at apply time.
+The old `PROFILE_*` Int consts are gone — pass the enum variant
+(`ColorProfile::Ascii` for a `--no-color` flag).
 
 ## Files
 

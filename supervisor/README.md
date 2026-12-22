@@ -14,11 +14,18 @@ F.9 Collapse vs explosion in `spec/design-rationale.md`).
 ## Surface
 
 ```hale
-type SupStrategy { kind: String; }
-//   kind ∈ { "one_for_one", "rest_for_one", "one_for_all", "escalate" }
+@wire_case(snake)
+type SupStrategy = enum { OneForOne, OneForAll, RestForOne };
+//   wire names: "one_for_one" | "one_for_all" | "rest_for_one"
+//   SupStrategy::parse(s) / SupStrategy::name(v)
 
-type ChildSpec { name: String; policy: String; }
-//   policy ∈ { "permanent", "transient", "temporary" }
+@wire_case(snake)
+type RestartPolicy = enum { Permanent, Transient, Temporary };
+//   wire names: "permanent" | "transient" | "temporary"
+
+type RestartLimit = Int { range: 0..=1000; };
+
+type ChildSpec { name: String; policy: RestartPolicy; }
 //   (CONTRACTS.md spells this field "restart"; renamed to "policy"
 //   because "restart" is a reserved keyword — see FRICTION.log.)
 
@@ -38,10 +45,10 @@ locus Worker {
 locus Supervisor {
     params {
         strategy:       SupStrategy;
-        max_restarts:   Int = 3;
-        window_seconds: Int = 60;
-        // internal counters — restart_count, window_start_ns,
-        // children_seen, spec_count, spec_names, spec_restarts
+        max_restarts:   RestartLimit = 3;
+        window:         Duration = 60s;
+        // internal counters — restart_count, window_start (Duration),
+        // has_window, children_seen, spec_count, spec_names, spec_restarts
     }
     fn add_child(spec: ChildSpec, child_name: String);
     fn spawn_worker(name: String, kind: String, payload: String,
@@ -56,12 +63,15 @@ The whole library is one fact: which recovery primitive does each
 strategy fire from `on_failure`? Mapping (per
 `spec/runtime.md` § Recovery primitives):
 
-| Strategy        | Body of `on_failure`                                            | v1 status |
-|-----------------|-----------------------------------------------------------------|-----------|
-| `one_for_one`   | `restart(c);` — re-run just the failed child's birth.           | shipped, exercised by `examples/one-for-one/`. |
-| `rest_for_one`  | restart `c` AND every sibling later in birth order.             | degraded — needs sibling iter; see FRICTION.log. |
-| `one_for_all`   | restart `c` AND every other child.                              | degraded — needs `for sib in self.children { restart(sib); }`; see FRICTION.log. |
-| `escalate`      | `bubble(err);` — propagate to the supervisor's parent.          | shipped. |
+| Strategy                | Body of `on_failure`                                         | v1 status |
+|-------------------------|--------------------------------------------------------------|-----------|
+| `SupStrategy::OneForOne`  | `restart(c);` — re-run just the failed child's birth.        | shipped, exercised by `examples/one-for-one/`. |
+| `SupStrategy::RestForOne` | restart `c` AND every sibling later in birth order.          | degraded — needs sibling iter; see FRICTION.log. |
+| `SupStrategy::OneForAll`  | restart `c` AND every other child.                           | degraded — needs `for sib in self.children { restart(sib); }`; see FRICTION.log. |
+
+A supervisor that must escalate rather than restart bubbles through the
+restart-intensity gate below (`bubble(err)`), which is the only
+escalation path the strategy dispatcher needs.
 
 `restart_in_place(c)` (factory-reset variant; see
 `spec/runtime.md` § Recovery primitives) is available to consumers
@@ -72,24 +82,33 @@ workload distinguishes the two.
 
 ## ChildSpec.policy
 
-The per-child filter that runs BEFORE the strategy:
+The per-child filter that runs BEFORE the strategy — a `RestartPolicy`
+enum value, not a string:
 
-- `"permanent"` — restart per strategy on every failure (default).
-- `"transient"` — restart only on abnormal exit
+- `RestartPolicy::Permanent` — restart per strategy on every failure
+  (default).
+- `RestartPolicy::Transient` — restart only on abnormal exit
   (ClosureViolation). Clean dissolves are absorbed.
   In Hale v1, `on_failure` ONLY runs on ClosureViolation (a clean
   collapse never invokes the handler per F.11), so this currently
-  has the same effect as `"permanent"`. The branch is documented
+  has the same effect as `Permanent`. The branch is documented
   and ready for the day Hale adds a clean-exit failure type.
-- `"temporary"` — never restart; absorb every failure.
+- `RestartPolicy::Temporary` — never restart; absorb every failure.
+
+`Supervisor.lookup_restart(child_name)` returns the `RestartPolicy`
+enum: it parses the stored spec-table wire name back, and unregistered
+children (or an unparseable entry) degrade to `RestartPolicy::Permanent`.
 
 ## Restart intensity gate
 
-`max_restarts` failures within `window_seconds` triggers
-`bubble(err)` regardless of strategy — the supervisor itself
-escalates rather than continue restarting. Defaults (3 in 60s)
-match Erlang OTP's traditional `MaxR` / `MaxT`. The gate uses
-`std::time::monotonic()` (process-local; not wall-clock).
+`max_restarts` (a `RestartLimit`, `Int { range: 0..=1000 }`; the
+default 3) failures within `window` (a native `Duration`; the default
+`60s`) triggers `bubble(err)` regardless of strategy — the supervisor
+itself escalates rather than continue restarting.
+Defaults (3 in 60s) match Erlang OTP's traditional `MaxR` / `MaxT`.
+The gate uses `std::time::monotonic()` (process-local; not
+wall-clock) and compares native Durations — no Int-nanosecond
+arithmetic.
 
 ## Worker — the supervised child
 
@@ -113,11 +132,11 @@ import "vendor/pond/supervisor" as sup;
 locus App {
     run() {
         let s = sup::Supervisor {
-            strategy: sup::SupStrategy { kind: "one_for_one" },
+            strategy: sup::SupStrategy::OneForOne,
         };
-        s.add_child(sup::ChildSpec { name: "ingest", policy: "permanent" }, "ingest");
-        s.add_child(sup::ChildSpec { name: "format", policy: "transient" }, "format");
-        s.add_child(sup::ChildSpec { name: "logger", policy: "temporary" }, "logger");
+        s.add_child(sup::ChildSpec { name: "ingest", policy: sup::RestartPolicy::Permanent }, "ingest");
+        s.add_child(sup::ChildSpec { name: "format", policy: sup::RestartPolicy::Transient }, "format");
+        s.add_child(sup::ChildSpec { name: "logger", policy: sup::RestartPolicy::Temporary }, "logger");
 
         s.spawn_worker("ingest", "kafka", "topic=events", false);
         s.spawn_worker("format", "json",  "schema=v1",     false);
@@ -153,11 +172,9 @@ degradations — kept per the upstream "design choice, no action"
 note). Closed at HEAD 2026-06-12: `violate` lowers inside
 lifecycle bodies (the fail_now() workaround is gone), accept()
 stamps `c.birth_order` (cross-locus field writes from accept now
-lower), and the restart-window clock reads
-`std::time::monotonic_ns()` directly (the
-`pond/_util/duration_int` dependency is dropped — consumers no
-longer need to vendor it). Note: at HEAD `restart(c)` re-enters
-run() without re-running birth().
+lower), and the restart-window clock reads native
+`std::time::monotonic()` Duration directly. Note: at HEAD
+`restart(c)` re-enters run() without re-running birth().
 
 ## Building
 

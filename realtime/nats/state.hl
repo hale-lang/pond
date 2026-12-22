@@ -5,23 +5,28 @@
 
 /// A stream's state. `messages` and `bytes` it holds now; `first_seq`
 /// and `last_seq` the sequences of its oldest and newest (`first_seq`
-/// is `last_seq + 1` when it is empty), and `first_ns`, `last_ns` when
-/// they were stored (nanoseconds since the Unix epoch; 0 when it never
-/// held one). `subjects`: how many subjects have a message;
-/// `deleted`: messages removed from inside the sequence range;
-/// `consumers`: how many consumers it has. `created_ns`: when the
-/// stream was created (nanoseconds since the Unix epoch, to the
-/// nanosecond the server gives), which tells a stream deleted and
-/// created again under the same name from the one before it.
+/// is `last_seq + 1` when it is empty), and `first_time`, `last_time`
+/// when they were stored (the zero `Time` when it never held one).
+/// `subjects`: how many subjects have a message; `deleted`: messages
+/// removed from inside the sequence range; `consumers`: how many
+/// consumers it has. `created`: when the stream was created, which
+/// tells a stream deleted and created again under the same name from
+/// the one before it.
 type StreamInfo {
     name: String = "";
-    created_ns: Int = 0;
+    /// When the stream was created (the zero `Time` when unknown).
+    created: Time = std::time::from_nanos(0);
     messages: Int = 0;
-    bytes: Int = 0;
+    /// Bytes the stream holds now (`0B` when empty).
+    bytes: ByteCount = 0B;
     first_seq: Int = 0;
     last_seq: Int = 0;
-    first_ns: Int = 0;
-    last_ns: Int = 0;
+    /// When the oldest stored message was stored (the zero `Time` when
+    /// the stream is empty).
+    first_time: Time = std::time::from_nanos(0);
+    /// When the newest stored message was stored (the zero `Time` when
+    /// the stream is empty).
+    last_time: Time = std::time::from_nanos(0);
     subjects: Int = 0;
     deleted: Int = 0;
     consumers: Int = 0;
@@ -33,8 +38,8 @@ type StreamInfo {
 /// messages delivered more than once. `delivered_*`: the last delivery
 /// (its consumer and stream sequence); `ack_floor_*`: the point below
 /// which every delivery is acknowledged (its stream sequence steps past
-/// sequences the stream no longer holds). `last_active_ns`: when it last
-/// delivered (nanoseconds since the Unix epoch, 0 never).
+/// sequences the stream no longer holds). `last_active`: when it last
+/// delivered (the zero `Time` when never).
 type ConsumerInfo {
     name: String = "";
     stream: String = "";
@@ -46,32 +51,32 @@ type ConsumerInfo {
     delivered_stream_seq: Int = 0;
     ack_floor_consumer_seq: Int = 0;
     ack_floor_stream_seq: Int = 0;
-    last_active_ns: Int = 0;
+    /// When it last delivered (the zero `Time` when never).
+    last_active: Time = std::time::from_nanos(0);
 }
 
 /// One message as its stream stores it: its subject and sequence, its
 /// header block ("" when none; `header_value`-style text, `NATS/1.0`
-/// line first), its payload, and when it was stored (nanoseconds since
-/// the Unix epoch).
+/// line first), its payload, and when it was stored.
 type StoredMsg {
     subject: String = "";
     seq: Int = 0;
     headers: String = "";
     data: Bytes = b"";
-    time_ns: Int = 0;
+    /// When the stream stored it (the zero `Time` when unknown).
+    time: Time = std::time::from_nanos(0);
 }
 
-// An RFC 3339 time in nanoseconds since the Unix epoch, 0 for "" or the
+// An RFC 3339 time as a `std::time::Time`, the zero `Time` for "" or the
 // zero time the server writes for "never".
-fn rfc3339_ns(s: String) -> Int {
-    if len(s) == 0 || std::str::starts_with(s, "0001-") { return 0; }
-    let t = std::time::parse_rfc3339(s) or std::time::from_nanos(0);
-    return std::time::nanos(t);
+fn rfc3339_time(s: String) -> Time {
+    if len(s) == 0 || std::str::starts_with(s, "0001-") { return std::time::from_nanos(0); }
+    return std::time::parse_rfc3339(s) or std::time::from_nanos(0);
 }
 
 /// `block` with one more header, `name: value`: "" starts a block. A
 /// name must be a token (no space, `:`, CR or LF) and a value must not
-/// hold CR or LF, or the call fails with kind "header":
+/// hold CR or LF, or the call fails with `NatsErrKind::Header`:
 ///
 /// ```hale
 /// let h = nats::with_header("", "Nats-Msg-Id", id) or raise;
@@ -82,21 +87,27 @@ fn with_header(block: String, name: String, value: String) -> String fallible(Na
     if len(name) == 0 || std::str::contains(name, ":") || std::str::contains(name, " ")
         || std::str::contains(name, "\r") || std::str::contains(name, "\n")
     {
-        fail NatsError { kind: "header", detail: "not a header name: " + name };
+        fail NatsError { kind: NatsErrKind::Header, detail: "not a header name: " + name };
     }
     if std::str::contains(value, "\r") || std::str::contains(value, "\n") {
-        fail NatsError { kind: "header", detail: "a header value with a line break: " + name };
+        fail NatsError {
+            kind: NatsErrKind::Header,
+            detail: "a header value with a line break: " + name,
+        };
     }
     if len(block) > 0
         && (!std::str::starts_with(block, "NATS/1.0") || !std::str::ends_with(block, "\r\n\r\n"))
     {
-        fail NatsError { kind: "header", detail: "not a header block (NATS/1.0 ... blank line)" };
+        fail NatsError {
+            kind: NatsErrKind::Header,
+            detail: "not a header block (NATS/1.0 ... blank line)",
+        };
     }
     let head = if len(block) == 0 { "NATS/1.0\r\n" } else { block[0..(len(block) - 2)] };
     return head + name + ": " + value + "\r\n\r\n";
 }
 
-/// Stream `name`'s state. Fails with kind "jetstream" (code 10059) when
+/// Stream `name`'s state. Fails with `NatsErrKind::Jetstream` (code 10059) when
 /// there is no such stream.
 fn js_stream_info(c: NatsClient, name: String) -> StreamInfo fallible(NatsError) {
     let text = js_call(c, "$JS.API.STREAM.INFO." + name, "") or raise;
@@ -104,13 +115,13 @@ fn js_stream_info(c: NatsClient, name: String) -> StreamInfo fallible(NatsError)
     return StreamInfo {
         name: std::json::find_string_field(std::json::find_field_raw(text, "config"), "name"),
         // `created` sits beside `config` and `state`
-        created_ns: rfc3339_ns(std::json::find_string_field(text, "created")),
+        created: rfc3339_time(std::json::find_string_field(text, "created")),
         messages: std::json::find_int_field(st, "messages"),
-        bytes: std::json::find_int_field(st, "bytes"),
+        bytes: std::json::find_int_field(st, "bytes") * 1B,
         first_seq: std::json::find_int_field(st, "first_seq"),
         last_seq: std::json::find_int_field(st, "last_seq"),
-        first_ns: rfc3339_ns(std::json::find_string_field(st, "first_ts")),
-        last_ns: rfc3339_ns(std::json::find_string_field(st, "last_ts")),
+        first_time: rfc3339_time(std::json::find_string_field(st, "first_ts")),
+        last_time: rfc3339_time(std::json::find_string_field(st, "last_ts")),
         subjects: std::json::find_int_field(st, "num_subjects"),
         deleted: std::json::find_int_field(st, "num_deleted"),
         consumers: std::json::find_int_field(st, "consumer_count"),
@@ -118,7 +129,7 @@ fn js_stream_info(c: NatsClient, name: String) -> StreamInfo fallible(NatsError)
 }
 
 /// Consumer `consumer`'s state on `stream`. Fails with kind
-/// "jetstream" (code 10014) when there is no such consumer.
+/// `NatsErrKind::Jetstream` (code 10014) when there is no such consumer.
 fn js_consumer_info(
     c: NatsClient,
     stream: String,
@@ -138,12 +149,12 @@ fn js_consumer_info(
         delivered_stream_seq: std::json::find_int_field(delivered, "stream_seq"),
         ack_floor_consumer_seq: std::json::find_int_field(floor, "consumer_seq"),
         ack_floor_stream_seq: std::json::find_int_field(floor, "stream_seq"),
-        last_active_ns: rfc3339_ns(std::json::find_string_field(delivered, "last_active")),
+        last_active: rfc3339_time(std::json::find_string_field(delivered, "last_active")),
     };
 }
 
 // STREAM.MSG.GET with `body`, its answer a StoredMsg; "no message
-// found" (code 10037) is kind "no_messages".
+// found" (code 10037) is `NatsErrKind::NoMessages`.
 fn msg_get(c: NatsClient, stream: String, body: String) -> StoredMsg fallible(NatsError) {
     let reply = c.request(
         "$JS.API.STREAM.MSG.GET." + stream,
@@ -154,7 +165,7 @@ fn msg_get(c: NatsClient, stream: String, body: String) -> StoredMsg fallible(Na
     let refused = js_error_of(text);
     if len(refused) > 0 {
         if js_err_code(text) == 10037 {
-            let e = c.fail_with("no_messages", refused);
+            let e = c.fail_with(NatsErrKind::NoMessages, refused);
             fail NatsError { kind: e.kind, detail: e.detail, code: 10037 };
         }
         fail js_refused(c, refused, text);
@@ -170,19 +181,19 @@ fn msg_get(c: NatsClient, stream: String, body: String) -> StoredMsg fallible(Na
             ""
         },
         data: std::text::base64::decode(std::json::find_string_field(m, "data")),
-        time_ns: rfc3339_ns(std::json::find_string_field(m, "time")),
+        time: rfc3339_time(std::json::find_string_field(m, "time")),
     };
 }
 
 /// Message `seq` of `stream`, read without a consumer. Fails with kind
-/// "no_messages" when the stream does not hold it.
+/// `NatsErrKind::NoMessages` when the stream does not hold it.
 fn js_stream_msg_get(c: NatsClient, stream: String, seq: Int) -> StoredMsg fallible(NatsError) {
     return msg_get(c, stream, "{\"seq\":" + to_string(seq) + "}") or raise;
 }
 
 /// The first message of `stream` on `subject` (wildcards allowed) at
 /// or after sequence `seq`: with `seq` 0, the oldest one it holds on
-/// that subject. Fails with kind "no_messages" when there is none.
+/// that subject. Fails with `NatsErrKind::NoMessages` when there is none.
 fn js_stream_msg_next(
     c: NatsClient,
     stream: String,
@@ -199,7 +210,7 @@ fn js_stream_msg_next(
 
 /// Remove message `seq` from `stream` at once (marked deleted, its
 /// bytes not overwritten). A consumer that has not delivered it never
-/// will. Fails with kind "jetstream" when the stream does not hold it:
+/// will. Fails with `NatsErrKind::Jetstream` when the stream does not hold it:
 /// code 10043 for a sequence already gone, 10057 for one past its end.
 fn js_stream_msg_delete(c: NatsClient, stream: String, seq: Int) fallible(NatsError) {
     let r = js_call(

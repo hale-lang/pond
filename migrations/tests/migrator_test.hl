@@ -35,7 +35,7 @@ import "../../db" as db;
 // `fail_rollback` makes rollback() fail (the dirty path).
 locus FakeDriver {
     params {
-        backend_tag: String = "sqlite";
+        backend_tag: db::DbBackend = db::DbBackend::Sqlite;
         fail_substr: String = "";
         fail_rollback: Bool = false;
         has_dirty_col: Bool = true; // false = v1-era tracking table
@@ -51,14 +51,15 @@ locus FakeDriver {
         last_insert_sql: String = "";
     }
 
-    fn backend() -> String { return self.backend_tag; }
+    fn backend() -> db::DbBackend { return self.backend_tag; }
     fn open() -> db::Status { return db::Status { ok: true }; }
     fn close() { let _ = self.begins; }
 
     fn exec(sql: String) -> db::ExecResult {
         if self.fail_substr != "" && __has_sub(sql, self.fail_substr) {
             return db::ExecResult { ok: false, err: db::DbError {
-                kind: "exec_failed", engine_code: 1, detail: "scripted failure" } };
+                kind: db::DbErrKind::ExecFailed, engine_code: 1,
+                detail: "scripted failure" } };
         }
         if __has_sub(sql, "CREATE TABLE IF NOT EXISTS schema_migrations") {
             return db::ExecResult { ok: true };
@@ -111,7 +112,8 @@ locus FakeDriver {
         if __has_sub(sql, "count(dirty)") {
             if !self.has_dirty_col {
                 return db::Row { ok: false, err: db::DbError {
-                    kind: "query_failed", detail: "no such column: dirty" } };
+                    kind: db::DbErrKind::QueryFailed,
+                    detail: "no such column: dirty" } };
             }
             return db::Row { ok: true, data: to_string(self.dirty_rows) };
         }
@@ -153,44 +155,49 @@ locus FakeDriver {
         self.rollbacks = self.rollbacks + 1;
         if self.fail_rollback {
             return db::Status { ok: false, err: db::DbError {
-                kind: "exec_failed", detail: "scripted rollback failure" } };
+                kind: db::DbErrKind::ExecFailed,
+                detail: "scripted rollback failure" } };
         }
         return db::Status { ok: true };
     }
 
-    fn tx_status() -> String { return "idle"; }
+    fn tx_status() -> db::TxnState { return db::TxnState::Idle; }
 }
 
 // ---- or-handlers (free fns; assert-and-substitute) ----
 
 // __die_int — a run op failed where success was expected.
 fn __die_int(e: migs::MigrationError) -> Int {
-    std::test::assert(false, "unexpected MigrationError kind=" + e.kind
-            + " v" + to_string(e.version) + " detail=" + e.detail);
+    std::test::assert(false,
+        "unexpected MigrationError kind=" + migs::MigrationErrKind::name(e.kind)
+            + " v" + to_string(Int(e.version)) + " detail=" + e.detail);
     return 0 - 1;
 }
 
 fn __die_unit(e: migs::MigrationError) {
-    std::test::assert(false, "unexpected MigrationError kind=" + e.kind
-            + " v" + to_string(e.version) + " detail=" + e.detail);
+    std::test::assert(false,
+        "unexpected MigrationError kind=" + migs::MigrationErrKind::name(e.kind)
+            + " v" + to_string(Int(e.version)) + " detail=" + e.detail);
 }
 
 // __expect_int — a run op failed as expected: assert the kind.
-fn __expect_int(e: migs::MigrationError, kind: String, label: String) -> Int {
-    std::test::assert_eq_str(e.kind, kind, label);
-    return 0 - 1;
-}
+fn __expect_int(e: migs::MigrationError, kind: migs::MigrationErrKind,
+    label: String) -> Int {
+        std::test::assert(e.kind == kind, label);
+        return 0 - 1;
+    }
 
 // The standard three-migration fixture: one irreversible create
 // plus two reversible steps. Seven scenarios below use it as-is;
 // the rest build bespoke sets inline.
 fn std_set() -> migs::Migrations {
     let s = migs::Migrations { };
-    s.add(1, "create_posts", "CREATE TABLE posts (id int)");
-    s.add_rev(2, "add_comments", "CREATE TABLE comments (id int)",
-        "DROP TABLE comments");
-    s.add_rev(3, "add_tags", "CREATE TABLE tags (id int)",
-        "DROP TABLE tags");
+    s.add(migs::MigrationVersion(1), "create_posts",
+        "CREATE TABLE posts (id int)");
+    s.add_rev(migs::MigrationVersion(2), "add_comments",
+        "CREATE TABLE comments (id int)", "DROP TABLE comments");
+    s.add_rev(migs::MigrationVersion(3), "add_tags",
+        "CREATE TABLE tags (id int)", "DROP TABLE tags");
     return s;
 }
 
@@ -202,7 +209,7 @@ fn main() {
     std::test::assert_eq_int(m1.pending(), 3, "fresh set: 3 pending");
     let n1 = m1.up() or __die_int(err);
     std::test::assert_eq_int(n1, 3, "up applies all 3");
-    std::test::assert_eq_int(m1.current_version(), 3, "version 3 after up");
+    std::test::assert_eq_int(Int(m1.current_version()), 3, "version 3 after up");
     std::test::assert_eq_int(m1.pending(), 0, "nothing pending after up");
     std::test::assert_eq_int(f1.begins, 3, "one begin per step");
     std::test::assert_eq_int(f1.commits, 3, "one commit per step");
@@ -218,51 +225,59 @@ fn main() {
     let m2 = migs::Migrator { driver: f2, set: s2, verbose: false };
     let k1 = m2.steps(2) or __die_int(err);
     std::test::assert_eq_int(k1, 2, "steps(2) applies two");
-    std::test::assert_eq_int(m2.current_version(), 2, "at v2 after steps(2)");
+    std::test::assert_eq_int(Int(m2.current_version()), 2,
+        "at v2 after steps(2)");
     let k2 = m2.steps(5) or __die_int(err);
     std::test::assert_eq_int(k2, 1, "steps past the end applies the remainder");
     let k3 = m2.steps(0 - 2) or __die_int(err);
     std::test::assert_eq_int(k3, 2, "steps(-2) reverts two");
-    std::test::assert_eq_int(m2.current_version(), 1, "back at v1");
+    std::test::assert_eq_int(Int(m2.current_version()), 1, "back at v1");
     std::test::assert_eq_int(f2.begins, 5, "3 applies + 2 reverts = 5 txns");
 
     // ---- goto(v) up, down, no-op, and not_found ----
     let f3 = FakeDriver { };
     let s3 = std_set();
     let m3 = migs::Migrator { driver: f3, set: s3, verbose: false };
-    let g1 = m3.goto(2) or __die_int(err);
+    let g1 = m3.goto(migs::MigrationVersion(2)) or __die_int(err);
     std::test::assert_eq_int(g1, 2, "goto(2) from 0 applies two");
-    let g2 = m3.goto(3) or __die_int(err);
+    let g2 = m3.goto(migs::MigrationVersion(3)) or __die_int(err);
     std::test::assert_eq_int(g2, 1, "goto(3) applies one more");
-    let g3 = m3.goto(1) or __die_int(err);
+    let g3 = m3.goto(migs::MigrationVersion(1)) or __die_int(err);
     std::test::assert_eq_int(g3, 2, "goto(1) reverts two");
-    std::test::assert_eq_int(m3.current_version(), 1, "at v1 after goto(1)");
-    let g4 = m3.goto(1) or __die_int(err);
+    std::test::assert_eq_int(Int(m3.current_version()), 1,
+        "at v1 after goto(1)");
+    let g4 = m3.goto(migs::MigrationVersion(1)) or __die_int(err);
     std::test::assert_eq_int(g4, 0, "goto(current) is a no-op");
-    let g5 = m3.goto(99) or __expect_int(err, "not_found", "goto unknown version");
+    let g5 = m3.goto(migs::MigrationVersion(99))
+    or __expect_int(err, migs::MigrationErrKind::NotFound,
+        "goto unknown version");
     std::test::assert_eq_int(g5, 0 - 1, "goto(99) failed");
 
     // ---- bad_set: empty, duplicate, unnamed ----
     let f4 = FakeDriver { };
     let s4 = migs::Migrations { };
     let m4 = migs::Migrator { driver: f4, set: s4, verbose: false };
-    let b1 = m4.up() or __expect_int(err, "bad_set", "empty set refused");
+    let b1 = m4.up()
+    or __expect_int(err, migs::MigrationErrKind::BadSet, "empty set refused");
     std::test::assert_eq_int(b1, 0 - 1, "empty set up() failed");
 
     let f5 = FakeDriver { };
     let s5 = migs::Migrations { };
-    s5.add(1, "a", "SELECT 1");
-    s5.add(1, "b", "SELECT 1");
+    s5.add(migs::MigrationVersion(1), "a", "SELECT 1");
+    s5.add(migs::MigrationVersion(1), "b", "SELECT 1");
     let m5 = migs::Migrator { driver: f5, set: s5, verbose: false };
-    let b2 = m5.up() or __expect_int(err, "bad_set", "duplicate versions refused");
+    let b2 = m5.up()
+    or __expect_int(err, migs::MigrationErrKind::BadSet,
+        "duplicate versions refused");
     std::test::assert_eq_int(b2, 0 - 1, "dup set up() failed");
     std::test::assert_eq_int(f5.begins, 0, "bad_set runs no SQL transactions");
 
     let f6 = FakeDriver { };
     let s6 = migs::Migrations { };
-    s6.add(1, "", "SELECT 1");
+    s6.add(migs::MigrationVersion(1), "", "SELECT 1");
     let m6 = migs::Migrator { driver: f6, set: s6, verbose: false };
-    let b3 = m6.up() or __expect_int(err, "bad_set", "empty name refused");
+    let b3 = m6.up()
+    or __expect_int(err, migs::MigrationErrKind::BadSet, "empty name refused");
     std::test::assert_eq_int(b3, 0 - 1, "unnamed set up() failed");
 
     // ---- irreversible: down over a migration with no down_sql ----
@@ -270,28 +285,35 @@ fn main() {
     let s7 = std_set();
     let m7 = migs::Migrator { driver: f7, set: s7, verbose: false };
     let _ = m7.up() or __die_int(err);
-    let d1 = m7.down(3) or __expect_int(err, "irreversible", "v1 has no down_sql");
+    let d1 = m7.down(3)
+    or __expect_int(err, migs::MigrationErrKind::Irreversible,
+        "v1 has no down_sql");
     std::test::assert_eq_int(d1, 0 - 1, "down(3) failed at v1");
-    std::test::assert_eq_int(m7.current_version(), 1,
+    std::test::assert_eq_int(Int(m7.current_version()), 1,
         "v3 and v2 reverted before the irreversible stop");
 
     // ---- not_found: applied version missing from the set ----
     let f8 = FakeDriver { applied: "\t9" };
     let s8 = std_set();
     let m8 = migs::Migrator { driver: f8, set: s8, verbose: false };
-    let d2 = m8.down(1) or __expect_int(err, "not_found", "applied v9 not in set");
+    let d2 = m8.down(1)
+    or __expect_int(err, migs::MigrationErrKind::NotFound,
+        "applied v9 not in set");
     std::test::assert_eq_int(d2, 0 - 1, "down over unknown applied version failed");
 
     // ---- mid-set step failure: clean rollback, prefix stays ----
     let f9 = FakeDriver { fail_substr: "BOOM" };
     let s9 = migs::Migrations { };
-    s9.add(1, "ok_one", "CREATE TABLE ok_one (id int)");
-    s9.add(2, "boom", "CREATE TABLE boom (id int) -- BOOM");
-    s9.add(3, "never", "CREATE TABLE never (id int)");
+    s9.add(migs::MigrationVersion(1), "ok_one",
+        "CREATE TABLE ok_one (id int)");
+    s9.add(migs::MigrationVersion(2), "boom",
+        "CREATE TABLE boom (id int) -- BOOM");
+    s9.add(migs::MigrationVersion(3), "never", "CREATE TABLE never (id int)");
     let m9 = migs::Migrator { driver: f9, set: s9, verbose: false };
-    let u9 = m9.up() or __expect_int(err, "migration_failed", "v2 step fails");
+    let u9 = m9.up()
+    or __expect_int(err, migs::MigrationErrKind::MigrationFailed, "v2 step fails");
     std::test::assert_eq_int(u9, 0 - 1, "up() failed at v2");
-    std::test::assert_eq_int(m9.current_version(), 1, "v1 stayed applied");
+    std::test::assert_eq_int(Int(m9.current_version()), 1, "v1 stayed applied");
     std::test::assert_eq_int(f9.rollbacks, 1, "failed step rolled back");
     std::test::assert_eq_int(f9.commits, 1, "only v1 committed");
     std::test::assert(!m9.dirty(), "clean rollback leaves no dirty rows");
@@ -300,30 +322,37 @@ fn main() {
     // ---- rollback-also-failed → dirty marker → force(v) repair ----
     let f10 = FakeDriver { fail_substr: "BOOM", fail_rollback: true };
     let s10 = migs::Migrations { };
-    s10.add(1, "boom", "CREATE TABLE boom (id int) -- BOOM");
+    s10.add(migs::MigrationVersion(1), "boom", "CREATE TABLE boom (id int) -- BOOM");
     let m10 = migs::Migrator { driver: f10, set: s10, verbose: false };
-    let u10 = m10.up() or __expect_int(err, "rollback_failed", "rollback failure surfaces");
+    let u10 = m10.up()
+    or __expect_int(err, migs::MigrationErrKind::RollbackFailed,
+        "rollback failure surfaces");
     std::test::assert_eq_int(u10, 0 - 1, "up() failed dirty");
     std::test::assert_eq_int(f10.dirty_rows, 1, "dirty marker written");
     std::test::assert(m10.dirty(), "migrator reports dirty");
-    let u10b = m10.up() or __expect_int(err, "dirty", "dirty state refuses runs");
+    let u10b = m10.up()
+    or __expect_int(err, migs::MigrationErrKind::Dirty, "dirty state refuses runs");
     std::test::assert_eq_int(u10b, 0 - 1, "second up() refused");
-    m10.force(0) or __die_unit(err);
+    m10.force(migs::MigrationVersion(0)) or __die_unit(err);
     std::test::assert(!m10.dirty(), "force clears dirty");
-    std::test::assert_eq_int(m10.current_version(), 0, "force(0) resets version");
+    std::test::assert_eq_int(Int(m10.current_version()), 0,
+        "force(0) resets version");
 
     // ---- postgres: advisory lock held and released, both paths ----
-    let f11 = FakeDriver { backend_tag: "postgres" };
+    let f11 = FakeDriver { backend_tag: db::DbBackend::Postgres };
     let s11 = std_set();
     let m11 = migs::Migrator { driver: f11, set: s11, verbose: false };
     let _ = m11.up() or __die_int(err);
     std::test::assert_eq_int(f11.locks, 1, "pg run takes the advisory lock");
     std::test::assert_eq_int(f11.unlocks, 1, "pg run releases the advisory lock");
-    let f12 = FakeDriver { backend_tag: "postgres", fail_substr: "BOOM" };
+    let f12 = FakeDriver { backend_tag: db::DbBackend::Postgres,
+        fail_substr: "BOOM" };
     let s12 = migs::Migrations { };
-    s12.add(1, "boom", "SELECT 1 -- BOOM");
+    s12.add(migs::MigrationVersion(1), "boom", "SELECT 1 -- BOOM");
     let m12 = migs::Migrator { driver: f12, set: s12, verbose: false };
-    let _ = m12.up() or __expect_int(err, "migration_failed", "pg failing step");
+    let _ = m12.up()
+    or __expect_int(err, migs::MigrationErrKind::MigrationFailed,
+        "pg failing step");
     std::test::assert_eq_int(f12.locks, 1, "lock taken on failing run");
     std::test::assert_eq_int(f12.unlocks, 1, "lock RELEASED on failing run");
 
@@ -337,7 +366,8 @@ fn main() {
     // ---- tracking INSERT quotes names ('' doubling) ----
     let f14 = FakeDriver { };
     let s14 = migs::Migrations { };
-    s14.add(1, "don't panic", "CREATE TABLE guide (id int)");
+    s14.add(migs::MigrationVersion(1), "don't panic",
+        "CREATE TABLE guide (id int)");
     let m14 = migs::Migrator { driver: f14, set: s14, verbose: false };
     let _ = m14.up() or __die_int(err);
     std::test::assert(__has_sub(f14.last_insert_sql, "'don''t panic'"),

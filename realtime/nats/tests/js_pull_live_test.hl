@@ -8,19 +8,22 @@ import ".." as nats;
 
 fn body(m: nats::NatsMsg) -> String { return std::str::from_bytes(m.data); }
 
-// The next thing on `p`'s inbox within `wait_ms`, skipping heartbeats;
-// kind "none" when nothing came. Messages for anything else are
+// The next thing on `p`'s inbox within `wait`, skipping heartbeats;
+// kind None when nothing came. Messages for anything else are
 // dropped (only `p` is pulling here).
-fn next_of(c: nats::NatsClient, p: nats::JsPuller, wait_ms: Int) -> nats::JsPulled {
-    let deadline = std::time::monotonic_ns() + wait_ms * 1000000;
+fn next_of(c: nats::NatsClient, p: nats::JsPuller, wait: Duration) -> nats::JsPulled {
+    let deadline = std::time::monotonic_ns() + wait / 1ms * 1000000;
     while std::time::monotonic_ns() < deadline {
         if !c.read_msg(50ms) { continue; }
         if !p.owns(c.last) { continue; }
         let got = p.take(c.last);
-        if got.kind != "heartbeat" { return got; }
+        if got.kind != nats::PulledKind::Heartbeat { return got; }
     }
-    return nats::JsPulled { kind: "none" };
+    return nats::JsPulled { kind: nats::PulledKind::None };
 }
+
+// `k` as its wire name, for assertion messages.
+fn kn(k: nats::PulledKind) -> String { return nats::PulledKind::name(k); }
 
 fn main() {
     let url = std::env::var("NATS_URL");
@@ -36,12 +39,12 @@ fn main() {
     nats::js_consumer_create(
         c,
         stream,
-        nats::ConsumerSpec { durable: "pa", filter: subj + ".a", ack_wait_ms: 1000 },
+        nats::ConsumerSpec { durable: "pa", filter: subj + ".a", ack_wait: 1s },
     ) or discard;
     nats::js_consumer_create(
         c,
         stream,
-        nats::ConsumerSpec { durable: "pb", filter: subj + ".b", ack_wait_ms: 1000 },
+        nats::ConsumerSpec { durable: "pb", filter: subj + ".b", ack_wait: 1s },
     ) or discard;
     std::test::assert(len(c.last_error) == 0, "set up: " + c.last_error);
 
@@ -53,12 +56,12 @@ fn main() {
 
     // no_wait on an empty consumer: answered at once with 404
     let t0 = std::time::monotonic_ns();
-    pa.fetch(c, 1, 0, true) or discard;
+    pa.fetch(c, 1, 0ms, true) or discard;
     std::test::assert(!pa.wants_pull(), "a pull is open");
-    let empty = next_of(c, pa, 2000);
+    let empty = next_of(c, pa, 2s);
     std::test::assert(
-        empty.kind == "no_messages",
-        "404 on empty: " + empty.kind + " " + empty.status,
+        empty.kind == nats::PulledKind::NoMessages,
+        "404 on empty: " + kn(empty.kind) + " " + empty.status,
     );
     std::test::assert(std::time::monotonic_ns() - t0 < 1000000000, "and at once");
     std::test::assert(pa.wants_pull(), "the 404 ended the pull");
@@ -72,8 +75,8 @@ fn main() {
 
     // both pulls open at once on one connection: pa a batch of 2 that
     // does not wait, pb a batch of 5 that waits 1 s
-    pa.fetch(c, 2, 0, true) or discard;
-    pb.fetch(c, 5, 1000, false) or discard;
+    pa.fetch(c, 2, 0ms, true) or discard;
+    pb.fetch(c, 5, 1s, false) or discard;
     // a request on the same client meanwhile: what arrives for the
     // pullers is set aside, not lost
     let api = c.request("$JS.API.INFO", b"", 2s) or nats::NatsMsg { };
@@ -87,18 +90,18 @@ fn main() {
         if !c.read_msg(50ms) { continue; }
         if pa.owns(c.last) {
             let g = pa.take(c.last);
-            if g.kind == "msg" {
+            if g.kind == nats::PulledKind::Msg {
                 if len(a_got) == 0 { a_first = g.msg; }
                 a_got = a_got + body(g.msg) + ",";
                 nats::js_ack(c, g.msg) or discard;
             }
         } else if pb.owns(c.last) {
             let g = pb.take(c.last);
-            if g.kind == "msg" {
+            if g.kind == nats::PulledKind::Msg {
                 b_got = b_got + body(g.msg) + ",";
                 nats::js_ack(c, g.msg) or discard;
-            } else if g.kind != "heartbeat" {
-                b_end = g.kind + " " + to_string(g.pending);
+            } else if g.kind != nats::PulledKind::Heartbeat {
+                b_end = kn(g.kind) + " " + to_string(g.pending);
             }
         }
     }
@@ -116,43 +119,53 @@ fn main() {
             && meta.stream_seq == s1.seq && meta.consumer_seq == 1 && meta.pending == 2,
         "metadata: " + a_first.reply,
     );
+    let ts_ns = std::time::nanos(meta.timestamp);
     std::test::assert(
-        meta.timestamp_ns > now_ns - 60000000000 && meta.timestamp_ns <= now_ns + 5000000000,
-        "stored within the minute: " + to_string(meta.timestamp_ns) + " now " + to_string(now_ns),
+        ts_ns > now_ns - 60000000000 && ts_ns <= now_ns + 5000000000,
+        "stored within the minute: " + to_string(ts_ns) + " now " + to_string(now_ns),
     );
 
     // no_wait with a batch larger than what is there: what is there,
     // then the pull ends
-    pa.fetch(c, 5, 0, true) or discard;
-    let a3 = next_of(c, pa, 2000);
-    std::test::assert(a3.kind == "msg" && body(a3.msg) == "a3", "a3: " + a3.kind);
-    let after = next_of(c, pa, 2000);
+    pa.fetch(c, 5, 0ms, true) or discard;
+    let a3 = next_of(c, pa, 2s);
     std::test::assert(
-        after.kind == "no_messages" && after.status == "404 No Messages",
-        "then a 404: " + after.kind + " " + after.status,
+        a3.kind == nats::PulledKind::Msg && body(a3.msg) == "a3",
+        "a3: " + kn(a3.kind),
+    );
+    let after = next_of(c, pa, 2s);
+    std::test::assert(
+        after.kind == nats::PulledKind::NoMessages && after.status == "404 No Messages",
+        "then a 404: " + kn(after.kind) + " " + after.status,
     );
     std::test::assert(pa.wants_pull(), "ended");
 
     // no_wait with an expiry, on a consumer with nothing: waited on
     // until the expiry, then a 408 counting the batch it did not fill
     let t1 = std::time::monotonic_ns();
-    pa.fetch(c, 3, 800, true) or discard;
-    let waited = next_of(c, pa, 3000);
+    pa.fetch(c, 3, 800ms, true) or discard;
+    let waited = next_of(c, pa, 3s);
     let took_ms = (std::time::monotonic_ns() - t1) / 1000000;
     std::test::assert(
-        waited.kind == "expired" && waited.pending == 3 && took_ms >= 700,
-        "no_wait with expires waits: " + waited.kind + " pending " + to_string(waited.pending)
-            + " after " + to_string(took_ms) + " ms",
+        waited.kind == nats::PulledKind::Expired && waited.pending == 3 && took_ms >= 700,
+        "no_wait with expires waits: " + kn(waited.kind) + " pending "
+            + to_string(waited.pending) + " after " + to_string(took_ms) + " ms",
     );
 
     // NAK with a delay: not before it, then again, delivered twice
-    nats::js_nak(c, a3.msg, 1500) or discard;
-    pa.fetch(c, 1, 700, false) or discard;
-    let early = next_of(c, pa, 1500);
-    std::test::assert(early.kind == "expired", "not within the delay: " + early.kind);
-    pa.fetch(c, 1, 2000, false) or discard;
-    let again = next_of(c, pa, 3000);
-    std::test::assert(again.kind == "msg" && body(again.msg) == "a3", "after it: " + again.kind);
+    nats::js_nak(c, a3.msg, 1500ms) or discard;
+    pa.fetch(c, 1, 700ms, false) or discard;
+    let early = next_of(c, pa, 1500ms);
+    std::test::assert(
+        early.kind == nats::PulledKind::Expired,
+        "not within the delay: " + kn(early.kind),
+    );
+    pa.fetch(c, 1, 2s, false) or discard;
+    let again = next_of(c, pa, 3s);
+    std::test::assert(
+        again.kind == nats::PulledKind::Msg && body(again.msg) == "a3",
+        "after it: " + kn(again.kind),
+    );
     let m2 = nats::js_meta(again.msg.reply) or nats::JsMeta { };
     std::test::assert(
         m2.delivered == 2 && m2.stream_seq == s3.seq,
@@ -160,40 +173,50 @@ fn main() {
     );
 
     // NAK without a delay: at once
-    nats::js_nak(c, again.msg, 0) or discard;
-    pa.fetch(c, 1, 1000, false) or discard;
-    let now_again = next_of(c, pa, 1500);
-    std::test::assert(now_again.kind == "msg" && body(now_again.msg) == "a3", "a plain NAK");
+    nats::js_nak(c, again.msg, 0ms) or discard;
+    pa.fetch(c, 1, 1s, false) or discard;
+    let now_again = next_of(c, pa, 1500ms);
+    std::test::assert(
+        now_again.kind == nats::PulledKind::Msg && body(now_again.msg) == "a3",
+        "a plain NAK",
+    );
 
     // TERM: never delivered again, even past the ack wait
     nats::js_term(c, now_again.msg) or discard;
-    pa.fetch(c, 1, 2000, false) or discard;
-    let termed = next_of(c, pa, 3000);
-    std::test::assert(termed.kind == "expired", "a TERMed message stays away: " + termed.kind);
+    pa.fetch(c, 1, 2s, false) or discard;
+    let termed = next_of(c, pa, 3s);
+    std::test::assert(
+        termed.kind == nats::PulledKind::Expired,
+        "a TERMed message stays away: " + kn(termed.kind),
+    );
 
     // a pull open when its consumer is deleted: 409
-    pb.fetch(c, 1, 5000, false) or discard;
+    pb.fetch(c, 1, 5s, false) or discard;
     c.flush() or discard;
     let del = c.request("$JS.API.CONSUMER.DELETE." + stream + ".pb", b"", 2s) or nats::NatsMsg { };
-    let deleted = next_of(c, pb, 3000);
+    let deleted = next_of(c, pb, 3s);
     std::test::assert(
-        deleted.kind == "conflict" && std::str::contains(deleted.status, "Consumer Deleted"),
-        "409 when the consumer goes: " + deleted.kind + " " + deleted.status,
+        deleted.kind == nats::PulledKind::Conflict
+            && std::str::contains(deleted.status, "Consumer Deleted"),
+        "409 when the consumer goes: " + kn(deleted.kind) + " " + deleted.status,
     );
 
     // a pull on a consumer that does not exist: 503
-    pb.fetch(c, 1, 0, true) or discard;
-    let gone = next_of(c, pb, 2000);
+    pb.fetch(c, 1, 0ms, true) or discard;
+    let gone = next_of(c, pb, 2s);
     std::test::assert(
-        gone.kind == "gone" && pb.refused == 1,
-        "503: " + gone.kind + " " + gone.status,
+        gone.kind == nats::PulledKind::Gone && pb.refused == 1,
+        "503: " + kn(gone.kind) + " " + gone.status,
     );
 
     // a status for an earlier pull is stale; the current one is open
-    pa.fetch(c, 1, 300, false) or discard;
-    pa.fetch(c, 1, 5000, false) or discard;
-    let stale = next_of(c, pa, 1500);
-    std::test::assert(stale.kind == "stale", "the first pull's 408 is stale: " + stale.kind);
+    pa.fetch(c, 1, 300ms, false) or discard;
+    pa.fetch(c, 1, 5s, false) or discard;
+    let stale = next_of(c, pa, 1500ms);
+    std::test::assert(
+        stale.kind == nats::PulledKind::Stale,
+        "the first pull's 408 is stale: " + kn(stale.kind),
+    );
     std::test::assert(!pa.wants_pull(), "and the second is still open");
 
     pa.close(c);

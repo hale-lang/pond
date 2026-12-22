@@ -14,6 +14,190 @@ choose their own aliases per F.25.
 
 ---
 
+## 2026-12-21 status note — Hale 0.55.1 strong-typing pass (26 active libs)
+
+**This cut replaces every remaining stringly-typed closed set, magic-int
+enum, and untyped unit-suffixed `Int` on the public surface with a typed
+one.** It is a BREAKING surface change for consumers of those fields; every
+`### pond/...` section below has been rewritten to the as-built tree.
+
+What the pass did, repo-wide (all 26 active libraries):
+
+- **Closed sets and error vocabularies are `@wire_case(snake)` (or `kebab`)
+  enums**, so an unknown value cannot be constructed and the wire spelling
+  is the enum's own `parse` / `name`: `db::DbErrKind` (`None`, `OpenFailed`,
+  `QueryFailed`, `ExecFailed`, `NoRow`, `Constraint`, `Busy`, `Io`,
+  `Protocol`, `Unsupported`, `StartupRejected`, `AuthFailed`, `Tls`,
+  `Config`), `sqlite::SqliteErrKind`, `pq::SslMode` / `pq::ChannelBinding`,
+  `migrations::MigrationErrKind`, `jobs::JobErrKind`,
+  `supervisor::{SupStrategy, RestartPolicy}`, `tracing::TraceErrKind`,
+  `sessions::SessionErrKind`, `agent/llm::{Role, StopReason, LlmErrKind}`,
+  `agent/conversation::Role`, `agent/tools::ToolErrKind`,
+  `agent/sandbox::SandboxErrKind`, `agent/embeddings::EmbErrKind`,
+  `ml/neural::{Activation, NnErrKind}`, `math/matrix::MatrixErrKind`,
+  `math/stats::StatsErrKind`, `subprocess::SpawnErrKind`,
+  `websocket::{WsMsgKind, WsOpcode, WsPhase, WsErrKind}`,
+  `realtime/nats::{FrameOp, PulledKind, NatsErrKind, Retention, Storage,
+  Discard, DeliverPolicy}`, `term::ColorProfile`, `tui::{EventKind,
+  MouseBtn}`.
+- **The driver layer is typed end to end**: `db::DbDriver.backend()` returns
+  `db::DbBackend` (`Postgres` | `Sqlite` | `Memory`), `db::DbDriver
+  .tx_status()` returns `db::TxnState` (`Idle` | `InTx` | `Aborted` |
+  `Pool`), and `db::DbError.kind` is `db::DbErrKind`. Concrete drivers
+  (`pq::PgConn`, `pq::PgPool`, `sqlite::Driver`) return those types and map
+  their own error enum onto `db::DbErrKind`; `sqlite::Driver.txs` is
+  `db::TxnState`, and `migrations::Migrator` gates on
+  `db::DbBackend::Sqlite` / `::Postgres` instead of comparing strings.
+- **Units, bounded ints and identities are types, not comments**:
+  `ByteCount = quantity Int in B` (with `unit B`, `unit KiB`, `unit MiB`)
+  on `pq::PgConn.recv_chunk` (8KiB), `realtime/nats` `max_payload` (1MiB) /
+  `recv_chunk` (64KiB) / `StreamSpec.max_bytes` / `StreamInfo.bytes`,
+  `websocket` `recv_chunk` (4KiB) and `WsLogEvent.bytes`,
+  `agent/sandbox::Sandbox.memory_limit` (512MiB, replacing
+  `memory_limit_mb: Int`), and the existing `agent/llm` / `ml/neural`
+  `max_body` caps. `Port = Int { range: 1..=65535 }` on `pq` (5432) and
+  `realtime/nats` (4222); `PoolSize` 1..=256, `RestartLimit` 0..=1000,
+  `BatchSize` 1..=10000 (`logfmt`, `ml/neural`), `WorkerCount` 1..=256,
+  `AttemptLimit` 1..=100, `MaxMessages` 1..=10000, `Percent` 0..=100,
+  `Fps` 1..=240. Distinct identities: `migrations::MigrationVersion`,
+  `jobs::JobId`. Native `Duration` / `Time` replace the remaining bare
+  `_ns` / `_mb` ints (`realtime/nats::NatsFake.oldest_unacked` is a
+  `Duration`; `JsMeta.timestamp`, `StreamInfo.created` / `first_time` /
+  `last_time`, `ConsumerInfo.last_active` and `StoredMsg.time` are
+  `std::time::Time`).
+- **`pq/scram.hl` is untouched**: `salted_password` and
+  `compute_client_final` keep their compiler-pinned bodies byte for byte
+  (the file's only change since `546ea2c` is `///` doc comments). The one
+  repo-wide `hale verify` finding remains the compiler-pinned
+  `pq::salted_password` `PQ_DEFERRED` advisory.
+
+**Verification after the pass:** `hale fmt --check .` clean; 26 active
+libraries; `hale verify` passes **25 of 26** with 0 findings and the only
+finding repo-wide is the pinned `pq::salted_password` `PQ_DEFERRED`;
+138/138 `hale test .` tests pass; 33/33 examples build; 16/16 rejection
+fixtures refuse; `git status --short` has 0 untracked files.
+
+## 2026-12-21 status note — Breaking Hale 0.55 Modernization Cut: 26 active libs, sealed-only secrets, native Duration
+
+- **This cut BREAKS the surface below; the surface sections have been
+  rewritten to match the as-built tree.** Anything a consumer pinned to
+  the pre-cut tree used, and how it reads now:
+  - **Seven superseded libraries are DELETED** — `_util/intfloat`,
+    `_util/duration_int`, `_util/decimal_float`, `http/client`,
+    `router`, `metrics`, `crypto`. The catalogue is **26 active
+    libraries** (was 33). Their replacements are stdlib:
+    `std::math` for the Int/Float/Decimal bridges, native `Duration` /
+    `std::time` for `duration_int`, `std::http` for `http/client`,
+    `std::http::Router` for `router`, `std::metrics` for `metrics`,
+    `std::crypto` / `std::hex` / `std::os::getrandom` for `crypto`.
+  - **`logfmt` is trimmed to `OtlpSink` only.** `FileSink` and
+    `ConsoleSink` are deleted (`std::log::FileSink` /
+    `std::log::ConsoleSink` own them); `logfmt` is one locus now.
+  - **Legacy unsealed secret params are DELETED, not shadowed.**
+    - `agent/llm`: `api_key: String` is gone on both clients;
+      `credential: std::secret::Credential` is the only credential
+      surface and `max_body: ByteCount` caps the response body.
+    - `sessions`: `SessionStore` is `@sealed`; `secret: Bytes` and
+      `ttl_seconds: Int` are gone, leaving `signer:
+      std::secret::Signer` and `ttl: Duration`, with the `std::time`
+      `Time` clock inside.
+    - `realtime/nats`: the `token` / `pass` string params are gone;
+      `credential: std::secret::Credential` is the only credential
+      surface, and every timer is a native `Duration`.
+    - `pq`: `password: String` and `vault: String` are gone on BOTH
+      `PgConn` and `PgPool`; `credential: std::secret::Credential` is
+      the only credential surface (revealed only into the SCRAM
+      exchange, in one statement, through the `@secret` parameter), and
+      `sslmode` / `channel_binding` are the enums `SslMode`
+      (`Disable`, `Prefer` default, `Require`, `VerifyFull`) and
+      `ChannelBinding` (`Disable` default, `Prefer`, `Require`), whose
+      wire strings come from `SslMode::parse` / `::name` and
+      `ChannelBinding::parse` / `::name`.
+  - **Bare-`Int` durations are migrated to native `Duration`** across
+    `supervisor` (`window`), `subprocess` (`timeout`), `agent/sandbox`
+    (`timeout`), `term` (`read_byte`), `tui` (`next_event`) and
+    `tracing` (`Span.start` / `end`).
+- **Verification on hale 0.55.0 after the cut:** `hale fmt --check .`
+  clean; 26 active libraries; `hale check --workspace .` reports 214
+  programs (76 seeds + 138 test programs, of which the 16
+  `units/tests/rejections` fixtures refuse as intended); 138/138
+  `hale test .` tests pass; 33/33 examples build; 16/16 rejection
+  fixtures refuse; `hale verify` passes **25 of 26** libraries with 0
+  findings. The only remaining finding repo-wide is the upstream
+  compiler-pinned `pq::salted_password` `@secret` deferral
+  (`PQ_DEFERRED` — allowed by name until `pq`'s SCRAM derivation is
+  rewritten; its function bodies are compiler-pinned and left
+  unedited) — 0 errors, 0 other findings.
+- **Not changed by the 0.55 cut (typed since by the 0.55.1 strong-typing
+  pass, above):** `db`, `sqlite`, `jobs`, `migrations`, `websocket`,
+  `units`, `math/{matrix,stats}`, `ml/neural`, `agent/{tools,
+  conversation,embeddings}`, and `_util/{kvpack,rowbuf}` keep the
+  surfaces recorded below except where the Duration migration touched
+  a param (named above).
+
+## 2026-12-21 status note — hale 0.55.0 re-baseline, additive secrets, 32/33 verify, /// docs
+
+- **Zero breaking public surface changes.** Every field, param and
+  signature recorded below is unchanged; the three additions are
+  additive and default to "not set", so an existing caller keeps its
+  old behaviour verbatim:
+  - `agent/llm`: `AnthropicClient` and `OpenAiClient` take an additive
+    `credential: std::secret::Credential = std::secret::Credential { }`.
+    When `credential.ready()` it replaces `api_key` for the one wire
+    header (`x-api-key` / `Authorization: Bearer`), revealed only into
+    the wire send (one statement, `@secret` parameter, zero-reveal);
+    unset, `api_key` is used exactly as before. `agent/llm/README.md`
+    records the additive param.
+  - `sessions`: `SessionStore` takes an additive
+    `signer: std::secret::Signer = std::secret::Signer { }`. When
+    `signer.ready()` it replaces `secret` for `read` and `write`
+    through the new free fns `sign_payload_signed(signer, s,
+    now_seconds, ttl_seconds)` and `verify_cookie_with(signer,
+    cookie_header, now_seconds)` — the HMAC is computed and verified
+    by the signer, so the key never reaches this lib's code, and the
+    wire format is identical (a cookie signed under either path
+    verifies under the other when they name the same key). Unset,
+    `secret` is used exactly as before.
+- **F.66 bounded method migration** in `agent/conversation` (the
+  bounded history now uses `.count()` / `.at(i)` / `.set(...)` /
+  `.push(...)` / `.truncate(...)`), `metrics` (the bounded cells and
+  the helpers over them use `.count()` / `.at(...)`) and `router`
+  (`p.path_keys` / `p.path_vals` use `.clear()` / `.push(...)` /
+  `.count()` / `.at(i)`). Purely the `bounded[T; N]` value's own
+  methods replacing the free-fn spelling (`count(x)` / `at(x, i)` /
+  `push(x, v)` / `clear(x)`); no signature in the surface below moved.
+- **Verification on hale 0.55.0:** 32 of 33 libraries pass `hale
+  verify` with 0 findings. The only remaining finding repo-wide is the
+  upstream compiler-pinned `pq::salted_password` `@secret` deferral
+  (`PQ_DEFERRED`; the parameter is allowed by name until `pq` takes a
+  `std::secret::Credential`) — 0 errors, 0 other findings. `hale fmt
+  --check .` is clean, `hale test .` passes 149/149, 41/41 examples
+  build, and 16/16 `units/tests/rejections` fixtures refuse as intended.
+- **Internal Duration cleanup (no public surface change):**
+  - `tracing` drops its `_util/duration_int` dependency and reads
+    `std::time::monotonic_ns()` natively; `Span.start_ns` / `end_ns`
+    stay `Int` per the surface below. `_util/duration_int` remains in
+    the tree for consumers that still import it.
+  - `supervisor` and `realtime/nats` private timers are now native
+    `Duration` fields (`window_start` + `has_window` on Supervisor;
+    `latest_wait` / `latest_backoff` / `backoff` / `retry_at` /
+    `pull_deadline` / `deadline` on the nats adapter, puller and conn)
+    compared as `Duration` against `Duration`, instead of Int-ns
+    arithmetic. Internal (non-contract) fields only.
+- **Docs:** the public declarations across all 33 libraries now carry
+  `///` docs so `hale doc --sigs <lib>` surfaces clear signatures —
+  except the `units` catalogue's ~986 individual `unit` lines, left
+  un-churned; `units/quantities` (the principal quantity/point
+  declarations) carries `///` docs. `///` sits below `@unbounded` /
+  `@bounded_by` attributes and
+  never on file headers, section banners, internal `__*` helpers or
+  detached lines. Zero orphaned `///` findings in `hale verify`.
+- `COMPILER-BUGS.md` re-baselined against hale 0.55.0: every entry it
+  carried (§§1–14) was re-run from its own repro and **none
+  reproduces** — the live list is empty and the closed record is
+  condensed to a tail (`§ 1`, the forwarded let-bound locus, now gives
+  `len=3 [0]=2`, and its repro is kept at the foot of the file).
+
 ## 2026-12-19 status note — `pq`: the password by its vault entry's name
 
 - **Addition, no older surface changed:** `PgConn` and `PgPool` take
@@ -762,38 +946,10 @@ tier libs (verified with a real two-hop qualified-literal probe).
 Remaining local helper copies in tier libs are opportunistic
 cleanup, tracked per-lib in FRICTION.log.
 
-### `pond/_util/intfloat/` — alias `intf`
-
-```hale
-locus IntFloat {
-    params { }
-    fn to_float(n: Int) -> Float;       // ASCII roundtrip
-    fn from_float(f: Float) -> Int;     // truncate toward zero
-}
-```
-
-### `pond/_util/decimal_float/` — alias `decf`
-
-```hale
-locus DecimalFloat {
-    params { }
-    fn to_float(d: Decimal) -> Float;     // ASCII roundtrip
-    fn from_float(f: Float) -> Decimal;   // coarse 0.001-step staircase
-    fn abs(d: Decimal) -> Decimal;
-}
-```
-
-### `pond/_util/duration_int/` — alias `durint`
-
-```hale
-locus DurationInt {
-    params { }
-    fn to_ns(d: Duration) -> Int;         // strip "ns" + parse
-    fn to_seconds(d: Duration) -> Int;
-    fn now_ns() -> Int;                   // monotonic clock
-    fn now_seconds() -> Int;
-}
-```
+> **Deleted in the 2026-12-21 Breaking 0.55 Modernization Cut:**
+> `_util/intfloat`, `_util/decimal_float` and `_util/duration_int`.
+> `std::math`, native `Decimal`/`Float` ops and native `Duration` /
+> `std::time` cover them. Two `_util` libs remain: `kvpack`, `rowbuf`.
 
 ### `pond/_util/kvpack/` — alias `kv`
 
@@ -822,53 +978,25 @@ locus RowBuf {
 
 ## Tier 0 — Infrastructure
 
-### `pond/http/client/` — alias `http`
-
-```hale
-type Url      { scheme: String; host: String; port: Int; path: String; }
-type Request  { method: String; url: Url; headers: String; body: Bytes; }
-type Response { status: Int; headers: String; body: Bytes; }
-type HttpError { kind: String; status: Int; detail: String; }
-
-fn parse_url(s: String) -> Url fallible(HttpError);
-fn get(url: String) -> Response fallible(HttpError);
-fn post(url: String, body: Bytes, content_type: String) -> Response fallible(HttpError);
-fn request(req: Request) -> Response fallible(HttpError);
-fn default_tls() -> std::io::tls::Options;   // what the free fns dial https with (2026-12-06)
-
-locus Client {                          // pooled-connection client
-    params { user_agent: String = "pond/http 0.1"; timeout_ms: Int = 30000;
-             max_retries: Int = 3;
-             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
-    fn get(url: String) -> Response fallible(HttpError);
-    fn post(url: String, body: Bytes, content_type: String) -> Response fallible(HttpError);
-    fn request(req: Request) -> Response fallible(HttpError);
-}
-```
-
-### `pond/crypto/` — alias `crypto`
-
-```hale
-fn hmac_sha256(key: Bytes, message: Bytes) -> Bytes;
-fn sha256(input: Bytes) -> Bytes;
-fn hmac_sha512(key: Bytes, message: Bytes) -> Bytes;  // 2026-07-04 —
-fn sha512(input: Bytes) -> Bytes;                     //  additive, over std::crypto
-fn random_bytes(n: Int) -> Bytes;       // CSPRNG via getrandom(2)
-fn constant_time_eq(a: Bytes, b: Bytes) -> Bool;
-fn hex_encode(b: Bytes) -> String;
-fn hex_decode(s: String) -> Bytes fallible(HexError);
-
-type HexError { kind: String; }         // "odd_length" | "invalid_char"
-```
+> **Deleted in the 2026-12-21 Breaking 0.55 Modernization Cut:**
+> `pond/http/client/` (alias `http`) and `pond/crypto/` (alias
+> `crypto`). `std::http` (`std::http::get` / `post` /
+> `request`, `std::http::Client`) is the HTTP client, and
+> `std::crypto` / `std::hex` / `std::os::getrandom` replace crypto
+> (HMAC-SHA256/512, SHA-256/512, the CSPRNG, hex). Every pond lib that
+> dials HTTP (`logfmt`, `tracing`) uses `std::http::post`.
 
 ### `pond/subprocess/` — alias `sub`
 
 ```hale
 type SpawnOpts { cmd: String; args: String; cwd: String;
-                 env: String; stdin: Bytes; timeout_ms: Int; }
+                 env: String; stdin: Bytes; timeout: Duration = 0s; }   // Duration (2026-12-21 cut)
 type ExitStatus { code: Int; signaled: Bool; signal: Int; }
 type Output { status: ExitStatus; stdout: Bytes; stderr: Bytes; }
-type SpawnError { kind: String; detail: String; errno: Int; }
+// strong-typing pass (hale 0.55.1): closed failure vocabulary (@wire_case(snake)).
+@wire_case(snake)
+type SpawnErrKind = enum { SpawnFailed, Io, Timeout, Killed, Unsupported };
+type SpawnError { kind: SpawnErrKind; detail: String; errno: Int; }
 
 fn spawn(opts: SpawnOpts) -> Output fallible(SpawnError);
 fn run(cmd: String, args: String) -> Output fallible(SpawnError);  // convenience
@@ -931,7 +1059,10 @@ fn check_matmul_shapes(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int) -> ()
 fn check_same_shape(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int) -> () fallible(MatrixError);
 fn check_dot_shapes(a_rows: Int, a_cols: Int, b_rows: Int, b_cols: Int) -> () fallible(MatrixError);
 
-type MatrixError { kind: String; }       // "shape_mismatch" | "empty"
+// strong-typing pass (hale 0.55.1): closed failure vocabulary (@wire_case(snake)).
+@wire_case(snake)
+type MatrixErrKind = enum { ShapeMismatch, Empty };
+type MatrixError { kind: MatrixErrKind; }
 ```
 
 **Consumer pattern:**
@@ -959,7 +1090,10 @@ locus OnlineMoments {                    // Welford's running mean/var
     fn current_var() -> Float;
 }
 
-type StatsError { kind: String; }        // "empty" | "out_of_range"
+// strong-typing pass (hale 0.55.1): closed failure vocabulary (@wire_case(snake)).
+@wire_case(snake)
+type StatsErrKind = enum { Empty, OutOfRange };
+type StatsError { kind: StatsErrKind; }
 ```
 
 ### `pond/units/` — aliases `units`, `q` for the optional seed
@@ -1006,9 +1140,11 @@ truecolor.
 
 ```hale
 // capability detection
-fn detect_profile() -> Int;              // 0 plain / 1 ansi16 / 2 ansi256 / 3 truecolor
-fn profile_name(p: Int) -> String;
-const PROFILE_NONE / PROFILE_ANSI16 / PROFILE_ANSI256 / PROFILE_TRUECOLOR: Int;
+// ColorProfile: @wire_case(snake) enum { Auto, Ascii, Ansi16, Ansi256, TrueColor }
+//   wire: auto|ascii|ansi16|ansi256|true_color (ColorProfile::parse/name)
+fn detect_profile() -> ColorProfile;     // never Auto; reads NO_COLOR/FORCE_COLOR/TERM
+fn profile_name(p: ColorProfile) -> String;   // the enum's wire spelling
+fn resolve_profile(p: ColorProfile) -> ColorProfile;   // Auto -> detect_profile()
 
 // styled text
 type Style { fg: Int = -1; bg: Int = -1;
@@ -1016,16 +1152,17 @@ type Style { fg: Int = -1; bg: Int = -1;
              underline: Bool; reverse: Bool; strike: Bool; }
 fn rgb(r: Int, g: Int, b: Int) -> Int;
 locus Styler {                           // namespace lotus, profile-aware downgrade
-    params { profile: Int = 3; }
+    params { profile: ColorProfile = ColorProfile::Auto; }
     fn apply(st: Style, s: String) -> String;
     fn prefix(st: Style) -> String;
 }
-fn style_apply(profile: Int, st: Style, s: String) -> String;   // free-fn core
-fn style_prefix(profile: Int, st: Style) -> String;
+fn style_apply(profile: ColorProfile, st: Style, s: String) -> String;  // free-fn core
+fn style_prefix(profile: ColorProfile, st: Style) -> String;
+fn fit_color(profile: ColorProfile, c: Int) -> Int;             // downgrade math
 
 // stylized console printer (one per app)
 locus Console {
-    params { profile: Int = -1;          // -1 = detect_profile() at birth
+    params { profile: ColorProfile = ColorProfile::Auto;  // Auto = detect at paint
              out_width: Int = 0; }       // 0 = probe terminal (fallback 60)
     fn title(s: String) -> ();           // bold underline, blank line before
     fn rule(label: String) -> ();        // ── label ───── to out_width
@@ -1055,7 +1192,7 @@ fn is_tty(fd: Int) -> Bool;
 fn width() -> Int;                       // 0 when not a tty
 fn height() -> Int;
 fn write_raw(s: String) -> Int;          // one write(2); bypasses _IOLBF
-fn read_byte(timeout_ms: Int) -> Int;    // 0..255 / -1 timeout / -2 EOF
+fn read_byte(timeout: Duration) -> Int;   // 0..255 / -1 timeout / -2 EOF (Duration, 2026-12-21 cut)
 
 locus RawMode {                          // birth enables, dissolve restores
     params { active: Bool = false; }
@@ -1080,19 +1217,32 @@ protocol work internally and packs the outcome).
 
 ```hale
 interface DbDriver {
-    fn backend() -> String;                       // "postgres" | "sqlite" | ...
+    fn backend() -> DbBackend;                    // Postgres | Sqlite | Memory
     fn open() -> Status;
     fn close();
     fn exec(sql: String) -> ExecResult;           // INSERT/UPDATE/DELETE/DDL
-    fn query_one(sql: String) -> Row;             // ok=false, err.kind="no_row" on empty
+    fn query_one(sql: String) -> Row;             // ok=false, err.kind=DbErrKind::NoRow on empty
     fn query_all(sql: String) -> Rows;
     fn exec_params(sql: String, args: Args)  -> ExecResult;   // $1/$2 bind — safe path
     fn query_params(sql: String, args: Args) -> Rows;
     fn begin() -> Status; fn commit() -> Status; fn rollback() -> Status;
-    fn tx_status() -> String;                     // "idle" | "in_tx" | "aborted"
+    fn tx_status() -> TxnState;                   // Idle | InTx | Aborted | Pool
 }
 
-type DbError    { kind: String; engine_code: Int; detail: String; }  // kind=="" → success
+// strong-typing pass (hale 0.55.1): every closed set is a @wire_case(snake)
+// enum — an unknown kind cannot be constructed. Wire spellings come from
+// DbErrKind::parse/name, DbBackend::parse/name, TxnState::parse/name.
+@wire_case(snake)
+type DbErrKind = enum { None, OpenFailed, QueryFailed, ExecFailed, NoRow,
+                        Constraint, Busy, Io, Protocol, Unsupported,
+                        StartupRejected, AuthFailed, Tls, Config };
+@wire_case(snake)
+type DbBackend = enum { Postgres, Sqlite, Memory };
+@wire_case(snake)
+type TxnState = enum { Idle, InTx, Aborted, Pool };
+
+type DbError    { kind: DbErrKind = DbErrKind::None; engine_code: Int; detail: String; }
+                  // kind==DbErrKind::None → success
 type Status     { ok: Bool; err: DbError; }
 type ExecResult { ok: Bool; err: DbError; rows_affected: Int; last_insert_rowid: Int; }
 type Row        { ok: Bool; err: DbError; data: String; }            // tab-separated columns
@@ -1117,42 +1267,55 @@ Postgres driver speaking the pgwire v3 protocol over TCP (added
 2026-06; commits `d0f8123`, `f23c27b`, `6945294`). Satisfies
 `db::DbDriver`. Vendors `pond/db`.
 
-Auth: **trust** (empty `password`) and **SCRAM-SHA-256** (non-empty
-`password`; RFC 5802 / 7677), with SCRAM-SHA-256-PLUS channel binding
-when `channel_binding` asks (2026-12-06). Negotiated at
-`open()` from the server's Authentication reply. MD5 is unsupported.
-`password` is consumed only during the handshake. `vault` (`PgConn` and
-`PgPool`, default `""`; 2026-12-19) names a `std::secret` vault entry
-presented instead of `password`, revealed only into the SCRAM exchange; it
-wins when both are set, and a missing entry is `auth_failed` when the
-server asks for a password. A trust server asks for none, so neither
-`vault` nor `password` is consulted there; to refuse such a server, set
-`channel_binding: "require"`.
+**Breaking change, 2026-12-21 (Breaking 0.55 Modernization Cut):**
+`password: String` and `vault: String` are DELETED on both `PgConn`
+and `PgPool`. One credential surface remains:
+`credential: std::secret::Credential = std::secret::Credential { }`
+(sealed; `env_var:` or `vault:` source). When `credential.ready()` the
+revealed text goes into the SCRAM exchange's `@secret` parameter in the
+one statement that uses it; when not ready, the connection attempts
+trust. A server that asks for a password against an unready credential
+fails `auth_failed`. `sslmode` and `channel_binding` are now enums
+(`SslMode`, `ChannelBinding`), not strings — the wire spellings come
+from `SslMode::parse` / `::name` and `ChannelBinding::parse` / `::name`.
 
-**TLS** (2026-07-14, daydream-dvl): a `sslmode` param drives a
+Auth: **trust** (credential not ready) and **SCRAM-SHA-256** (credential
+ready; RFC 5802 / 7677), with SCRAM-SHA-256-PLUS channel binding when
+`channel_binding` asks (2026-12-06). Negotiated at `open()` from the
+server's Authentication reply. MD5 is unsupported. The credential is
+revealed only into the handshake, in one statement, through an
+`@secret` parameter. A trust server asks for no password, so the
+credential is not consulted there; to refuse such a server, set
+`channel_binding: ChannelBinding::Require`.
+
+**TLS** (2026-07-14, daydream-dvl): `sslmode: SslMode` drives a
 STARTTLS-style pgwire SSLRequest at the top of `open()`, before
-StartupMessage. Four values (libpq's load-bearing set):
+StartupMessage. Four variants (libpq's load-bearing set):
 
-| `sslmode`     | on server 'S' (TLS offered) | on server 'N' (no TLS) |
-|---------------|-----------------------------|------------------------|
-| `disable`     | (never sends SSLRequest)    | dials plaintext        |
-| `prefer` **(default)** | upgrade, no cert verify | fall back to plaintext |
-| `require`     | upgrade, **no** cert verify | **fail closed** (kind `tls`) |
-| `verify-full` | upgrade + hostname/chain verify vs system trust store | **fail closed** (kind `tls`) |
+| `SslMode` | wire string | on server 'S' (TLS offered) | on server 'N' (no TLS) |
+|---------------|---------------|-----------------------------|------------------------|
+| `SslMode::Disable` | `disable` | (never sends SSLRequest) | dials plaintext |
+| `SslMode::Prefer` **(default)** | `prefer` | upgrade, no cert verify | fall back to plaintext |
+| `SslMode::Require` | `require` | upgrade, **no** cert verify | **fail closed** (kind `tls`) |
+| `SslMode::VerifyFull` | `verify-full` | upgrade + hostname/chain verify vs system trust store | **fail closed** (kind `tls`) |
 
-Default is **`prefer`** (libpq's own default): opportunistic TLS with a
-plaintext fallback, so every existing plaintext-only call site keeps
-working while TLS-capable servers get encryption automatically.
-`require`/`verify-full` never downgrade. `verify-full` needs the
-server's CA in the system trust store; `require` does not (encrypt
-without authenticating — the sorcery-fleet posture vs RDS). An unknown
-`sslmode` is rejected at `open()` (kind `config`). A definitive TLS
-negotiation failure (refused under require/verify-full, handshake
-failure, junk reply) is fail-fast; a peer-close *before* the reply is a
-retryable `io` cold-dial transient. **Scheduler caveat:** hale's TLS
-recv blocks the OS thread (no async_io park), so a TLS PgConn/PgPool
-must NOT be placed on an async_io pool — fine on ordinary cooperative
-pools where pq already blocks.
+Default is **`SslMode::Prefer`** (libpq's own default): opportunistic
+TLS with a plaintext fallback, so every existing plaintext-only call
+site keeps working while TLS-capable servers get encryption
+automatically. `Require`/`VerifyFull` never downgrade. `VerifyFull`
+needs the server's CA in the system trust store; `Require` does not
+(encrypt without authenticating — the sorcery-fleet posture vs RDS). An
+unknown wire string is rejected by `SslMode::parse` at the caller's
+boundary (`hale` `@wire_case(kebab)`); `PgConn`/`PgPool` take the enum.
+`channel_binding` is `ChannelBinding` (`Disable` default, `Prefer`,
+`Require`): `Require` without TLS is refused at `open()` (kind
+`config`). A definitive TLS negotiation failure (refused under
+require/verify-full, handshake failure, junk reply) is fail-fast; a
+peer-close *before* the reply is a retryable `io` cold-dial transient.
+**Scheduler caveat:** hale's TLS recv blocks the OS thread (no
+async_io park), so a TLS PgConn/PgPool must NOT be placed on an
+async_io pool — fine on ordinary cooperative pools where pq already
+blocks.
 
 **`prefer` post-`'S'` handshake failure — deliberate libpq divergence
 (2026-07-15, daydream-dvl PR review B1).** The table's `'S'`/`'N'`
@@ -1191,29 +1354,49 @@ no-op instead of double-closing already-torn-down TLS handles.
 ```hale
 import "vendor/pond/db" as db;
 
+@wire_case(kebab)
+type SslMode = enum { Disable, Prefer, Require, VerifyFull };   // default SslMode::Prefer
+@wire_case(snake)
+type ChannelBinding = enum { Disable, Prefer, Require };       // default ChannelBinding::Disable
+
+// strong-typing pass (hale 0.55.1): units + bounded/quantity types replace
+// bare ints. `port` is Port, `PgPool.size` is PoolSize, `recv_chunk` is a
+// ByteCount (divide by `1B` at the raw-syscall boundary), `txn_state` is the
+// db::TxnState enum, and every failure is a db::DbErrKind variant.
+unit B; unit KiB = 1024 B; unit MiB = 1048576 B;
+type ByteCount = quantity Int in B;                // 8KiB default for recv_chunk
+type Port = Int { range: 1..=65535; };             // 5432 default
+type PoolSize = Int { range: 1..=256; };           // 4 default (PgPool.size)
+
 locus PgConn {                                     // single connection
-    params { host = "127.0.0.1"; port = 5432; user = "postgres";
-             password = "";                        // "" = trust; else SCRAM-SHA-256
+    params { host = "127.0.0.1"; port: Port = 5432; user = "postgres";
              database = "postgres";
-             sslmode = "prefer";                   // disable|prefer|require|verify-full
-             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };   // (2026-12-06)
-             channel_binding = "disable";          // disable|prefer|require (2026-12-06)
+             credential: std::secret::Credential = std::secret::Credential { };  // sealed (2026-12-21 cut; replaces password+vault)
+             sslmode: SslMode = SslMode::Prefer;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
+             channel_binding: ChannelBinding = ChannelBinding::Disable;
              sock = -1; connected = false; tls = false;  // tls: derived, not a caller knob
-             txn_state = "idle"; recv_chunk = 8192; /* + rx_buf BytesBuilder */ }
-    // satisfies db::DbDriver: backend/open/close/exec/query_one/query_all/
-    // exec_params/query_params/begin/commit/rollback/tx_status
+             txn_state: db::TxnState = db::TxnState::Idle;   // 0.55.1: was String "idle"
+             recv_chunk: ByteCount = 8KiB;                   // 0.55.1: was Int 8192
+             /* + rx_buf BytesBuilder */ }
+    // satisfies db::DbDriver: backend() → db::DbBackend::Postgres,
+    // tx_status() → db::TxnState (Idle|InTx|Aborted), and every error as
+    // db::DbErrKind (via __PgResult / __SaslResult typed fields).
 }
 
 locus PgPool {                                     // fixed-size connection pool
-    params { host; port; user; password = ""; database;
-             sslmode = "prefer"; size: Int = 4; pool_tls = false;
-             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; channel_binding = "disable"; }   // (2026-12-06)
+    params { host; port: Port; user; database;
+             credential: std::secret::Credential = std::secret::Credential { };  // sealed (2026-12-21 cut)
+             sslmode: SslMode = SslMode::Prefer; size: PoolSize = 4; pool_tls = false;
+             tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };
+             channel_binding: ChannelBinding = ChannelBinding::Disable; }
     // satisfies db::DbDriver; round-robin acquire over `size` PgConns.
-    // `password` + `sslmode` are threaded into each pooled PgConn's
-    // open(); `pool_tls` is derived once (homogeneous pool) and selects
-    // the transport for every pooled op. begin/commit/rollback are
-    // no-ops (tx_status: "n/a (pool)") — use a single PgConn for
-    // transactions.
+    // Each pooled PgConn is opened trust-first or with the credential's
+    // revealed text (one statement, @secret param); `pool_tls` is derived
+    // once (homogeneous pool) and selects the transport for every pooled
+    // op. begin/commit/rollback are no-ops (tx_status() → db::TxnState::Pool,
+    // 0.55.1: was the String "n/a (pool)") — use a single PgConn for
+    // transactions. backend() → db::DbBackend::Postgres.
 }
 ```
 
@@ -1223,7 +1406,15 @@ locus PgPool {                                     // fixed-size connection pool
 > new `pond/db` driver interface.
 
 ```hale
-type DbError { kind: String; sqlite_code: Int; detail: String; }
+// strong-typing pass (hale 0.55.1): the failure vocabulary is a closed
+// @wire_case(snake) enum (SqliteErrKind::parse/name); an unknown kind
+// cannot be constructed. `Driver.txs` is the db::TxnState enum and
+// Driver.api maps SqliteErrKind → db::DbErrKind.
+@wire_case(snake)
+type SqliteErrKind = enum { None, OpenFailed, ExecFailed, PrepareFailed,
+                            StepFailed, BindFailed, FinalizeFailed, NoRow,
+                            Busy, Constraint, Io };
+type DbError { kind: SqliteErrKind = SqliteErrKind::None; sqlite_code: Int; detail: String; }
 type Row { data: String; }                // tab-separated columns, v0
 type Rows { csv: String; }                // newline-separated rows, v0
 type ExecResult { rows_affected: Int; last_insert_rowid: Int; }
@@ -1246,6 +1437,10 @@ locus Driver {                 // (2026-07-06 — promoted from pond/migrations)
     // query_one/query_all/exec_params/query_params/begin/commit/
     // rollback/tx_status by catching every DbError on the value
     // channel and repacking it into the db::* ok/err shapes.
+    // 0.55.1: backend() → db::DbBackend::Sqlite, txs: db::TxnState
+    // (Idle|InTx|Aborted), tx_status() → db::TxnState, and __map_kind
+    // maps SqliteErrKind → db::DbErrKind (statement-stage kinds →
+    // QueryFailed).
 }
 ```
 
@@ -1258,48 +1453,42 @@ locus Driver {                 // (2026-07-06 — promoted from pond/migrations)
 > `migs::SqliteDriver`) is the in-seed adapter for `DbDriver`
 > consumers. Build boxes need `libsqlite3-dev`.
 
-### `pond/router/` — alias `router`
-
-```hale
-type RouteParams {
-    qs:        String;              // raw query string ("a=1&b=2")
-    path_keys: bounded[String; 8];  // path captures (2026-07-02 —
-    path_vals: bounded[String; 8];  //  was tab-separated path_kv)
-}
-type Context { req: Request; params: RouteParams; }
-
-interface Handler {
-    fn handle(ctx: Context) -> Response;
-}
-
-interface Middleware {
-    fn before(ctx: Context) -> Context;
-    fn after(ctx: Context, resp: Response) -> Response;
-}
-
-locus Router {
-    params { not_found: fn(Context) -> Response = default_404; }
-    fn add(method: String, pattern: String, h: Handler) -> ();
-    fn use(m: Middleware) -> ();
-    fn dispatch(req: Request) -> Response;
-}
-
-fn path_param(p: RouteParams, name: String) -> String;  // "" if missing
-fn query_param(p: RouteParams, name: String) -> String; // "" if missing
-```
+> **Deleted in the 2026-12-21 Breaking 0.55 Modernization Cut:**
+> `pond/router/` (alias `router`) — its `RouteParams` (qs / path_keys /
+> path_vals), `Handler`, `Middleware`, `Router` (`add` / `use` /
+> `dispatch`) and `path_param` / `query_param` are superseded by
+> `std::http::Router` (hale ≥ v0.11.4). Programs route with the stdlib
+> surface directly.
 
 ### `pond/sessions/` — alias `sess`
 
+**Breaking change, 2026-12-21 (Breaking 0.55 Modernization Cut):**
+`secret: Bytes` and `ttl_seconds: Int` are DELETED. `SessionStore` is
+`@sealed` and takes `signer: std::secret::Signer` plus `ttl: Duration`;
+the clock is `std::time::Time` (`std::time::current()`), so the free
+fns take a `Time` / `Duration` instead of `now_seconds` /
+`ttl_seconds` ints. The key never reaches this lib's code: the signer
+computes and verifies the HMAC (zero-reveal).
+
 ```hale
 type Session { id: String; data: String; }  // data is tab-separated kv
-type SessionError { kind: String; }         // "tampered" | "expired" | "missing"
+// strong-typing pass (hale 0.55.1): closed failure vocabulary (@wire_case(snake)),
+// SessionErrKind::parse/name; an unknown kind cannot be constructed.
+@wire_case(snake)
+type SessionErrKind = enum { None, Missing, Malformed, Tampered, Expired };
+type SessionError { kind: SessionErrKind = SessionErrKind::None; }
 
+@sealed
 locus SessionStore {
-    params { secret: Bytes; ttl_seconds: Int = 86400; }
+    params { signer: std::secret::Signer = std::secret::Signer { };  // sealed (2026-12-21 cut; replaces secret)
+             ttl: Duration = 24h; }                                   // native Duration (was ttl_seconds: Int)
     fn read(cookie_header: String) -> Session fallible(SessionError);
     fn write(s: Session) -> String;        // returns Set-Cookie value
     fn invalidate(id: String) -> String;
 }
+
+fn sign_payload(signer: std::secret::Signer, s: Session, now: std::time::Time, ttl: Duration) -> String;   // zero-reveal
+fn verify_cookie(signer: std::secret::Signer, cookie_header: String, now: std::time::Time) -> Session fallible(SessionError);
 
 fn get_value(s: Session, key: String) -> String;
 fn set_value(s: Session, key: String, val: String) -> Session;
@@ -1308,10 +1497,22 @@ fn set_value(s: Session, key: String, val: String) -> Session;
 ### `pond/jobs/` — alias `jobs`
 
 ```hale
-type Job { id: Int; kind: String; payload: String; attempt: Int; max_attempts: Int; }
+// strong-typing pass (hale 0.55.1): `id` is the distinct JobId (construct
+// JobId(n), read Int(id)), `max_attempts` is the bounded AttemptLimit range,
+// Pool.workers is the bounded WorkerCount range, and the error vocabulary is
+// the closed @wire_case(snake) JobErrKind enum. `kind` on Job stays an
+// open application-defined label.
+type JobId = distinct Int;
+type AttemptLimit = Int { range: 1..=100; };
+type WorkerCount = Int { range: 1..=256; };
+
+type Job { id: JobId; kind: String; payload: String; attempt: Int;
+           max_attempts: AttemptLimit; }
                   // id added 2026-06-12: ack(job_id)/fail(job_id, ..) are uncallable without it
 type JobResult { ok: Bool; detail: String; }
-type JobError { kind: String; detail: String; }
+@wire_case(snake)
+type JobErrKind = enum { None, Empty, Db, NotFound };
+type JobError { kind: JobErrKind; detail: String; }
 
 interface JobHandler {
     fn invoke(j: Job) -> JobResult;
@@ -1319,14 +1520,14 @@ interface JobHandler {
 
 locus Queue {                              // sqlite-backed
     params { db: Db; table: String = "pond_jobs"; }
-    fn enqueue(kind: String, payload: String, max_attempts: Int) -> Int fallible(JobError);
-    fn dequeue() -> Job fallible(JobError); // empty → fail kind="empty"
-    fn ack(job_id: Int) -> () fallible(JobError);
-    fn fail(job_id: Int, retry: Bool) -> () fallible(JobError);
+    fn enqueue(kind: String, payload: String, max_attempts: AttemptLimit) -> JobId fallible(JobError);
+    fn dequeue() -> Job fallible(JobError); // empty → fail kind=JobErrKind::Empty
+    fn ack(job_id: JobId) -> () fallible(JobError);
+    fn fail(job_id: JobId, retry: Bool) -> () fallible(JobError);
 }
 
 locus Pool {                               // worker pool
-    params { queue: Queue; workers: Int = 4; handler: JobHandler; }
+    params { queue: Queue; workers: WorkerCount = 4; handler: JobHandler; }
     birth() { /* spawn workers */ }
     drain() { /* finish in-flight */ }
 }
@@ -1349,24 +1550,33 @@ authority DBs (see README).
 ```hale
 import "vendor/pond/db" as db;
 
+// strong-typing pass (hale 0.55.1): `version` is the distinct
+// MigrationVersion (construct MigrationVersion(n), read Int(v)), and the
+// failure vocabulary is the closed @wire_case(snake) MigrationErrKind enum.
+type MigrationVersion = distinct Int;
+
 type Migration {                          // types.hl
-    version:  Int    = 0;                 // strictly ascending, >= 1
+    version:  MigrationVersion = MigrationVersion(0);  // strictly ascending, >= 1
     name:     String = "";
     up_sql:   String = "";
     down_sql: String = "";                // "" = irreversible
 }
+@wire_case(snake)
+type MigrationErrKind = enum { None, BadSet, EnsureFailed, Dirty,
+                               LockFailed, NotFound, Irreversible,
+                               MigrationFailed, RollbackFailed, ForceFailed };
 type MigrationError {                     // fallible payload; kinds:
-    kind:        String = "";             // bad_set | ensure_failed | dirty |
-    version:     Int    = 0;              // lock_failed | not_found |
-    name:        String = "";             // irreversible | migration_failed |
-    detail:      String = "";             // rollback_failed | force_failed
-    engine_code: Int    = 0;
+    kind:        MigrationErrKind = MigrationErrKind::None;  // bad_set | ensure_failed |
+    version:     MigrationVersion = MigrationVersion(0);     //   dirty | lock_failed |
+    name:        String = "";             //   not_found | irreversible |
+    detail:      String = "";             //   migration_failed | rollback_failed |
+    engine_code: Int    = 0;              //   force_failed
 }
 
 @form(vec)
 locus Migrations {                        // build in a main/lifecycle frame
-    fn add(version: Int, name: String, up_sql: String);
-    fn add_rev(version: Int, name: String, up_sql: String, down_sql: String);
+    fn add(version: MigrationVersion, name: String, up_sql: String);
+    fn add_rev(version: MigrationVersion, name: String, up_sql: String, down_sql: String);
     fn count() -> Int;
     fn entry(i: Int) -> Migration;        // zero Migration out of range
 }
@@ -1378,112 +1588,82 @@ locus Migrator {
         verbose: Bool = true;    // narration; false = silent (tests)
     }
     fn ensure() -> () fallible(MigrationError);   // tracking table bringup + v1→v2 upgrade
-    fn current_version() -> Int;                  // 0 if none
+    fn current_version() -> MigrationVersion;     // MigrationVersion(0) if none
     fn dirty() -> Bool;
     fn pending() -> Int;
     fn up() -> Int fallible(MigrationError);      // all pending; returns count
     fn down(n: Int) -> Int fallible(MigrationError);
     fn steps(n: Int) -> Int fallible(MigrationError);  // signed: +apply / -revert
-    fn goto(v: Int) -> Int fallible(MigrationError);   // to exactly v (0 or registered)
-    fn force(v: Int) -> () fallible(MigrationError);   // repair hatch: reset record, clear dirty
+    fn goto(v: MigrationVersion) -> Int fallible(MigrationError);   // to exactly v (0 or registered)
+    fn force(v: MigrationVersion) -> () fallible(MigrationError);   // repair hatch: reset record, clear dirty
 }
 ```
+
+Backend gating in `Migrator` branches on `db::DbBackend::Sqlite` /
+`db::DbBackend::Postgres` (the `DbDriver.backend()` enum, 0.55.1), never
+on a string.
 
 ---
 
 ## Tier 2 — Observability + supervision
 
-### `pond/logfmt/` — alias `logfmt`
+### `pond/logfmt/` — alias `logfmt`: `OtlpSink` only
 
-**Updated 2026-06-08.** These loci structurally satisfy the
-**`std::text::Sink`** interface (`write`/`line`/`newline`) — there is
-no `std::log::Sink`. That interface is **non-fallible**, so the sink
-methods stay non-fallible (making them `fallible(E)` would break
-interface satisfaction); failures ride the structural channel. This
-lib is EXEMPT from the v0.8.1 fallible flip, not a pending migration.
+**Trimmed 2026-12-21 (Breaking 0.55 Modernization Cut).** The lib ships
+one locus, `OtlpSink`; `FileSink` and `ConsoleSink` are DELETED
+(`std::log::FileSink` / `std::log::ConsoleSink` own those, promoted in
+hale ≥ v0.11.8). `OtlpSink` structurally satisfies the **`std::text::Sink`**
+interface (`write`/`line`/`newline`) — there is no `std::log::Sink`.
+That interface is **non-fallible**, so the sink methods stay
+non-fallible (making them `fallible(E)` would break interface
+satisfaction); failures ride the structural channel. This lib is
+EXEMPT from the v0.8.1 fallible flip, not a pending migration. The
+OTLP flush POSTs via `std::http::post` (no `pond/http/client` dep).
 
 ```hale
-// FileSink / OtlpSink satisfy std::text::Sink (non-fallible).
+// strong-typing pass (hale 0.55.1): `batch_size` is a bounded Int range.
+type BatchSize = Int { range: 1..=10000; };
 
-locus FileSink {
-    params { path: String; max_size_bytes: Int = 10000000;
-             keep_files: Int = 5; }
+locus OtlpSink {                          // OTLP over HTTP; sole locus of the lib
+    params { endpoint: String; service_name: String = "hale-app";
+             batch_size: BatchSize = 32; }
     fn write(s: String) -> ();
     fn line(s: String) -> ();
     fn newline() -> ();
-}
-
-locus OtlpSink {                          // OTLP over HTTP
-    params { endpoint: String; service_name: String; }
-    fn write(s: String) -> ();
-    fn line(s: String) -> ();
-    fn newline() -> ();
-}
-
-locus ConsoleSink {                       // colored human-facing console lines
-    params { color: Bool = true;          // true = AUTO: tty-probed at birth
-                                          // (std::term::is_tty(2)); NO_COLOR wins;
-                                          // FORCE_COLOR keeps color in pipes
-             show_time: Bool = true; }    // dim HH:MM:SS (UTC) prefix
-    fn write(s: String) -> ();
-    fn line(s: String) -> ();
-    fn newline() -> ();
-    // log.** subscriber: colored badge + dim path; WARN/ERROR → stderr
+    fn on_event(e: std::log::LogEvent) -> ();   // log.** subscriber, source severity kept
+    fn flush() -> ();
+    fn pending_payload() -> String;
+    fn batches_count() -> Int;
+    fn pending_event_count() -> Int;
+    fn last_error_kind() -> String;
 }
 ```
 
-### `pond/metrics/` — alias `metrics`
-
-**Updated 2026-06-08 — CQRS no-locus-return.** `counter` / `gauge` /
-`histogram` return loci, so they are **free fns** (a method may not
-return a locus). `Registry` keeps `render()` (data return).
-`MetricsEndpoint.handle` takes `std::http::Request` directly (it
-satisfies `std::http::Handler`, not `router::Handler`).
-
-```hale
-type Labels { kv: String; }              // "k1=v1\tk2=v2"
-
-locus Registry {                         // single instance per app
-    params { namespace: String = ""; store: MetricMap; histograms: HistogramList; }
-    fn render() -> String;               // Prometheus exposition format
-}
-
-// Factories are FREE FNS (return a locus):
-fn counter(reg: Registry, name: String, labels: Labels) -> Counter;
-fn gauge(reg: Registry, name: String, labels: Labels) -> Gauge;
-fn histogram(reg: Registry, name: String, buckets: mat::Matrix, labels: Labels) -> Histogram;
-
-// Label builders (no String[] in v1):
-fn labels_empty() -> Labels;
-fn labels_one(k: String, v: String) -> Labels;
-fn labels_two(k1: String, v1: String, k2: String, v2: String) -> Labels;
-fn labels_append(l: Labels, k: String, v: String) -> Labels;
-
-locus Counter   { fn inc() -> (); fn add(v: Float) -> (); }
-locus Gauge     { fn set(v: Float) -> (); fn inc() -> (); fn dec() -> (); }
-locus Histogram { fn observe(v: Float) -> (); }
-
-locus MetricsEndpoint {                  // HTTP handler (std::http::Handler)
-    params { registry: Registry; }
-    fn handle(req: std::http::Request) -> std::http::Response;
-}
-```
-
-`MetricMap` is opted into `@form(hashmap, sync = serialized)` so a
-metrics-endpoint pool can read counters that producer pools write
-(commit `b8745bf`).
+> **Deleted in the 2026-12-21 Breaking 0.55 Modernization Cut:**
+> `pond/metrics/` (alias `metrics`) — `std::metrics` owns the
+> Registry, counter/gauge/histogram and Prometheus exposition.
+> `pond/router/` (alias `router`) — `std::http::Router` owns routing
+> and path params.
 
 ### `pond/supervisor/` — alias `sup`
 
 ```hale
-type SupStrategy { kind: String; }       // "one_for_one" | "rest_for_one" |
-                                         // "one_for_all" | "escalate"
-type ChildSpec { name: String; restart: String; }  // restart: "permanent" |
-                                                   //   "transient" | "temporary"
+// strong-typing pass (hale 0.55.1): closed sets are @wire_case(snake)
+// enums (SupStrategy::parse/name, RestartPolicy::parse/name) and the
+// restart budget is the bounded RestartLimit range. There is no
+// `escalate` strategy — a child that exhausts its intensity budget
+// bubbles its failure (it is not a routing choice).
+@wire_case(snake)
+type SupStrategy = enum { OneForOne, OneForAll, RestForOne };
+@wire_case(snake)
+type RestartPolicy = enum { Permanent, Transient, Temporary };
+type RestartLimit = Int { range: 0..=1000; };
+type ChildSpec { name: String; policy: RestartPolicy; }  // field spelled
+                                                         // `policy`: `restart` is reserved
 
 locus Supervisor {
-    params { strategy: SupStrategy; max_restarts: Int = 3;
-             window_seconds: Int = 60; }
+    params { strategy: SupStrategy; max_restarts: RestartLimit = 3;
+             window: Duration = 60s; }   // native Duration (2026-12-21 cut; was window_seconds: Int)
     fn add_child(spec: ChildSpec, child: LocusRef) -> ();
     // on_failure machinery routes through the strategy
 }
@@ -1494,7 +1674,7 @@ locus Supervisor {
 ```hale
 type SpanId { id: String; }
 type Span { id: SpanId; parent: SpanId; name: String;
-            start_ns: Int; end_ns: Int; attrs: String; }
+            start: Duration; end: Duration; attrs: String; }   // native Duration (2026-12-21 cut; was start_ns/end_ns: Int)
 
 locus Tracer {                           // one per app; mirrors locus tower
     params { service_name: String; }
@@ -1504,7 +1684,10 @@ locus Tracer {                           // one per app; mirrors locus tower
     fn export_otlp(endpoint: String) -> () fallible(TraceError);
 }
 
-type TraceError { kind: String; detail: String; }
+// strong-typing pass (hale 0.55.1): closed failure vocabulary.
+@wire_case(snake)
+type TraceErrKind = enum { None, Io, Non2xx };
+type TraceError { kind: TraceErrKind = TraceErrKind::None; detail: String; }
 topic SpanCompleted { payload: Span; }   // declared in tracer.hl (same file as publisher)
 ```
 
@@ -1520,9 +1703,26 @@ listed as backlog). Owner-driven recv model: blocking pumps
 send surface (`send_*`/`close`) is `fallible(WsError)` (v0.8.1).
 
 ```hale
-type WsMessage  { kind: String; text: String; data: Bytes; }  // kind: text|binary|close|...
-type WsError    { kind: String; detail: String; }             // kinds incl. "timeout" (liveness deadline, 2026-06-12)
-type WsLogEvent { phase: String; detail: String; ... }
+// strong-typing pass (hale 0.55.1): every closed set on the websocket surface
+// is a @wire_case(snake) enum (WsMsgKind::parse/name, WsOpcode, WsPhase,
+// WsErrKind), and port/chunk sizes are typed (Port, ByteCount).
+unit B; unit KiB = 1024 B; unit MiB = 1048576 B;
+type ByteCount = quantity Int in B;
+type Port = Int { range: 0..=65535; };
+@wire_case(snake)
+type WsMsgKind = enum { None, Text, Binary, Ping, Pong, Close };
+@wire_case(snake)
+type WsOpcode = enum { None, Continuation, Text, Binary, Close, Ping, Pong, Unknown };
+@wire_case(snake)
+type WsPhase = enum { None, Dial, Tls, Handshake, Recv, Send, Frame, Close, Error };
+@wire_case(snake)
+type WsErrKind = enum { None, Io, Handshake, Framing, Close, Timeout, MaxRetries };
+
+type WsMessage  { kind: WsMsgKind = WsMsgKind::None;
+                  text: StringView = ""; bytes: BytesView = b""; }
+type WsError    { kind: WsErrKind = WsErrKind::None; detail: String; }
+type WsLogEvent { phase: WsPhase = WsPhase::None; detail: String = "";
+                  bytes: ByteCount = 0B; op: WsOpcode = WsOpcode::None; }
 interface WsLogger { fn log(e: WsLogEvent); }                  // NoopWsLogger / StderrWsLogger
 
 locus WsClient {
@@ -1563,28 +1763,42 @@ writes are `fallible(NatsError)`. The adapter delivers at least once
 and audits acknowledgement with an inline closure.
 
 ```hale
-type NatsError  { kind: String; detail: String;     // url|connect|handshake|closed|io|timeout|server|protocol|jetstream|no_messages|no_responders|header
-                  code: Int = 0; }                    // jetstream: the API's err_code (2026-11-26)
+// strong-typing pass (hale 0.55.1): every closed set here is a @wire_case(snake)
+// enum, byte counts are ByteCount quantities, the dial port is a bounded Port
+// Int range, and timestamps are std::time::Time. No discriminator String left.
+@wire_case(snake) type FrameOp = enum { None, Msg, Hmsg, Info, Ping, Pong, Ok, Err };   // NatsFrame.op
+@wire_case(snake) type NatsErrKind = enum { None, Url, Connect, Handshake, Closed, Io,   // NatsError.kind
+    Timeout, Server, Protocol, Jetstream, NoMessages, NoResponders, Header };
+@wire_case(snake) type Retention = enum { Limits, Interest, WorkQueue };   // StreamSpec.retention (Wire: workqueue -> "workqueue" via retention_api)
+@wire_case(snake) type Storage = enum { File, Memory };                   // StreamSpec.storage
+@wire_case(snake) type Discard = enum { Old, New };                        // StreamSpec.discard
+@wire_case(snake) type DeliverPolicy = enum { All, Last, New, ByStartSequence, ByStartTime, LastPerSubject };   // ConsumerSpec.deliver
+@wire_case(snake) type PulledKind = enum { None, Msg, NoMessages, Expired, Conflict, Gone, Heartbeat, Stale, Status };   // JsPulled.kind
+unit B; unit KiB = 1024 B; unit MiB = 1024 KiB; type ByteCount = quantity Int in B;   // max_payload(1MiB), recv_chunk(64KiB), StreamSpec.max_bytes(0B), StreamInfo.bytes(0B)
+type Port = Int { range: 1..=65535; };   // NatsClient.port (4222)
+
+type NatsError  { kind: NatsErrKind; detail: String;    // closed enum (was String; 2026-12-21)
+                  code: Int = 0; }                    // Jetstream: the API's err_code (2026-11-26)
 type NatsMsg    { subject: String; sid: Int; reply: String; headers: String; data: Bytes; }
-type NatsFrame  { op: String; subject; sid; reply; headers; data; text; }   // op: INFO|MSG|HMSG|PING|PONG|OK|ERR
-type StreamInfo { name: String; created_ns: Int; messages: Int; bytes: Int; first_seq: Int; last_seq: Int;   // (2026-11-26)
-                  first_ns: Int; last_ns: Int; subjects: Int; deleted: Int; consumers: Int; }
+type NatsFrame  { op: FrameOp; subject; sid; reply; headers; data; text; }   // op: closed FrameOp enum
+type StreamInfo { name: String; created: Time; messages: Int; bytes: ByteCount; first_seq: Int; last_seq: Int;   // (2026-11-26; Time/ByteCount 2026-12-21)
+                  first_time: Time; last_time: Time; subjects: Int; deleted: Int; consumers: Int; }
 type ConsumerInfo { name: String; stream: String; num_pending: Int; num_ack_pending: Int;  // (2026-11-26)
                     num_waiting: Int; num_redelivered: Int; delivered_consumer_seq: Int;
                     delivered_stream_seq: Int; ack_floor_consumer_seq: Int;
-                    ack_floor_stream_seq: Int; last_active_ns: Int; }
-type StoredMsg  { subject: String; seq: Int; headers: String; data: Bytes; time_ns: Int; }   // (2026-11-26)
-fn with_header(block: String, name: String, value: String) -> String fallible(NatsError);   // kind header (2026-11-26)
+                    ack_floor_stream_seq: Int; last_active: Time; }
+type StoredMsg  { subject: String; seq: Int; headers: String; data: Bytes; time: Time; }   // (2026-11-26; Time 2026-12-21)
+fn with_header(block: String, name: String, value: String) -> String fallible(NatsError);   // NatsErrKind::Header (2026-11-26)
 type PubAck     { stream: String; seq: Int; duplicate: Bool; }
-type ConsumerSpec { durable: String; filter = ""; deliver = "all";   // all|new|last|by_start_sequence|by_start_time
-                    start_seq: Int = 0; start_time: String = ""; ack_wait_ms: Int = 0;
+type ConsumerSpec { durable: String; filter = ""; deliver: DeliverPolicy = DeliverPolicy::All;   // closed enum
+                    start_seq: Int = 0; start_time: String = ""; ack_wait: Duration = 0s;
                     max_ack_pending: Int = 0;                        // 0: the server's default (2026-10-31)
                     max_deliver: Int = 0; }                          // 0: the server's default, unlimited (2026-11-26)
 type StreamSpec { name: String; subjects: String;                    // comma-separated (2026-11-26)
-                  retention = "limits"; storage = "file";            // limits|workqueue|interest; file|memory
-                  max_age_ms = 0; max_msgs = 0; max_bytes = 0; max_msgs_per_subject = 0;   // 0: no limit
-                  discard = "old"; discard_new_per_subject = false;  // old|new
-                  duplicate_window_ms = 0; allow_msg_ttl = false; }  // 0: the server's 2 min; Nats-TTL (nats-server 2.11)
+                  retention: Retention = Retention::Limits; storage: Storage = Storage::File;   // closed enums
+                  max_age: Duration = 0s; max_msgs = 0; max_bytes: ByteCount = 0B; max_msgs_per_subject = 0;   // 0: no limit
+                  discard: Discard = Discard::Old; discard_new_per_subject = false;   // closed enum
+                  duplicate_window: Duration = 0s; allow_msg_ttl = false; }  // 0s: the server's 2 min; Nats-TTL (nats-server 2.11)
 type Delivery   = enum { AtLeastOnce, Latest };      // per binding (2026-10-31)
 type Outbound   { subject: String; data: Bytes; latest: Bool = false;
                   ack: Bool = false; }                // an untyped message's acknowledgement (2026-10-31)
@@ -1594,18 +1808,20 @@ topic NatsInbound { payload: Inbound; subject: "pond.nats.inbound"; }      // co
 fn nats_ack(reply: String) -> Outbound;               // NatsOutbound <- nats_ack(m.reply)
 fn new_inbox() -> String;                             // _INBOX.<22 hex>
 fn new_inbox_under(prefix: String) -> String;         // <prefix>.<22 hex> (2026-10-31)
-type JsPulled   { kind: String; msg: NatsMsg; status: String; pending: Int = -1; }   // pending: batch left unfilled (408/409) (2026-11-26)
-                // kind: msg|no_messages(404)|expired(408)|conflict(409)|gone(503)|heartbeat(100)|stale|status
+type JsPulled   { kind: PulledKind; msg: NatsMsg; status: String; pending: Int = -1; }   // pending: batch left unfilled (408/409) (2026-11-26)
+                // kind: closed PulledKind enum (Msg|NoMessages|Expired|Conflict|Gone|Heartbeat|Stale|Status)
 type JsMeta     { stream: String; consumer: String; domain: String; delivered: Int;     // (2026-11-26)
-                  stream_seq: Int; consumer_seq: Int; timestamp_ns: Int; pending: Int; }
+                  stream_seq: Int; consumer_seq: Int; timestamp: Time; pending: Int; }
 fn js_meta(reply: String) -> JsMeta fallible(NatsError);   // a $JS.ACK subject, either form (2026-11-26)
 fn header_value(headers: String, name: String) -> String; // any case, "" absent (2026-11-26)
 
 locus NatsClient {
-    params { url = "nats://127.0.0.1:4222"; user = ""; pass = ""; token = ""; name = "";
-             credential: std::secret::Credential;        // sealed: user's password, or the token (2026-10-31)
-             echo = true; timeout = 5s;                  // nats:// or tls:// (INFO, then TLS upgrade)
+    params { url = "nats://127.0.0.1:4222"; user = ""; name = "";
+             credential: std::secret::Credential = std::secret::Credential { };   // ONLY credential surface (pass/token deleted 2026-12-21)
+             echo = true; timeout: Duration = 5s;        // native Duration; nats:// or tls:// (INFO, then TLS upgrade)
              inbox_prefix = "_INBOX";                    // where a request's reply waits (2026-10-31)
+             recv_chunk: ByteCount = 64KiB; port: Port = 4222;   // typed: recv_chunk (64KiB), port (1..=65535)
+             max_payload: ByteCount = 1MiB;              // typed: max_payload
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // tls:// and tls_required (2026-12-06)
     fn open() -> Bool;                                     // dial (within timeout), INFO, CONNECT, PING/PONG; last_error on fail
     fn open_as(credential: std::secret::Credential) -> Bool;   // open, presenting this credential
@@ -1634,15 +1850,15 @@ fn js_consumer_info(c: NatsClient, stream: String, consumer: String) -> Consumer
 fn js_stream_msg_get(c: NatsClient, stream: String, seq: Int) -> StoredMsg fallible(NatsError);         // no_messages if absent (2026-11-26)
 fn js_stream_msg_next(c: NatsClient, stream: String, subject: String, seq: Int) -> StoredMsg fallible(NatsError);   // next_by_subj (2026-11-26)
 fn js_stream_msg_delete(c: NatsClient, stream: String, seq: Int) -> () fallible(NatsError);             // 10043 gone, 10057 past the end (2026-11-26)
-fn js_next(c: NatsClient, stream: String, consumer: String, wait_ms: Int) -> NatsMsg fallible(NatsError);
+fn js_next(c: NatsClient, stream: String, consumer: String, wait: Duration) -> NatsMsg fallible(NatsError);   // Duration (2026-12-21 cut)
 fn js_ack(c: NatsClient, m: NatsMsg) -> () fallible(NatsError);
-fn js_nak(c: NatsClient, m: NatsMsg, delay_ms: Int) -> () fallible(NatsError);   // again after delay_ms, 0 at once (2026-11-26)
+fn js_nak(c: NatsClient, m: NatsMsg, delay: Duration) -> () fallible(NatsError);   // again after delay, 0s at once (2026-11-26)
 fn js_term(c: NatsClient, m: NatsMsg) -> () fallible(NatsError);                 // never again (2026-11-26)
 
 locus JsPuller {                                          // one consumer pulled without holding the connection (2026-11-26)
     params { stream: String; consumer: String; }          // read: inbox, sid, pulling, left, received, refused
     fn open(c: NatsClient) -> () fallible(NatsError);     // SUB <c.inbox_prefix>.<hex>.*; fetch does it if not done
-    fn fetch(c: NatsClient, batch: Int, expires_ms: Int, no_wait: Bool) -> () fallible(NatsError);   // publishes the pull, returns
+    fn fetch(c: NatsClient, batch: Int, expires: Duration, no_wait: Bool) -> () fallible(NatsError);   // publishes the pull, returns
     fn wants_pull() -> Bool;                              // no pull open, or one 2 s past its expiry
     fn owns(m: NatsMsg) -> Bool;                          // arrived on this puller's inbox
     fn take(m: NatsMsg) -> JsPulled;                      // what it is; the pull's bookkeeping updated
@@ -1656,29 +1872,31 @@ locus NatsAdapter {                                       // std::bus adapter: p
 
 locus NatsPublisher {                                     // publish-only adapter: dial, PubAck, hang up per send (2026-10-31)
     params { url = ""; subject_prefix = ""; name = "hale-bus-publisher";   // url "": publishes nothing
-             user = ""; pass = ""; token = ""; credential: std::secret::Credential; timeout = 2s;
+             user = ""; credential: std::secret::Credential = std::secret::Credential { };   // ONLY credential surface (pass/token deleted 2026-12-21)
+             timeout: Duration = 2s;                      // native Duration (2026-12-21 cut)
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn send(subject: String, bytes: Bytes);               // failures: a warn on std::log (logger `nats`), dropped
 }
 
 locus NatsConn {                                          // the program places it `pinned`
-    params { url; user; pass; token; credential; name; timeout = 5s;
+    params { url; user; credential: std::secret::Credential = std::secret::Credential { }; name; timeout: Duration = 5s;
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" };   // (2026-12-06)
              subjects = "";  queue = "";                  // core inbound, comma-separated
              subject_prefix = "";                         // on every wire subject, off every inbound one
              untyped = "";                                // wire subjects under it go to NatsInbound (2026-10-31)
              inbox_prefix = "_INBOX";                     // the conn's own reply subjects (2026-10-31)
              jetstream = false;                           // outbound acked by PubAck, else PING barrier
-             stream = ""; consumer: ConsumerSpec;         // JetStream inbound (durable pull)
-             pull_batch = 64; ack_window_ms = 10000; run_for_ms = 0; reconnect_max_ms = 2000;
-             latest_confirm_ms = 2000;                    // an unconfirmed latest-value write closes the conn (v0.9.1)
-             latest_backoff_max_ms = 30000; }             // then redial after 1 s, doubling to this; a confirmation resets it
-    closure delivery { captures: sent, acked, last_error; epoch inline; }   // violated past ack_window_ms (at-least-once only)
+             stream = ""; consumer: ConsumerSpec = ConsumerSpec { };   // JetStream inbound (durable pull)
+             pull_batch = 64;                             // every timer below is a native Duration (2026-12-21 cut)
+             ack_window: Duration = 10s; run_for: Duration = 0s; reconnect_max: Duration = 2s;
+             latest_confirm: Duration = 2s;               // an unconfirmed latest-value write closes the conn (v0.9.1)
+             latest_backoff_max: Duration = 30s; }        // then redial after 1 s, doubling to this; a confirmation resets it
+    closure delivery { captures: sent, acked, last_error; epoch inline; }   // violated past ack_window (at-least-once only)
 }
 
 locus NatsFake {                                          // NatsConn's broker-less stand-in
-    params { ack = true; ack_window_ms = 10000; keep = 1000;   // a latest-value message is never audited
-             untyped = ""; }                              // as NatsConn's; acks counted in `acks` (2026-10-31)
+    params { ack = true; ack_window: Duration = 10s; keep = 1000;   // a latest-value message is never audited
+             untyped = ""; oldest_unacked: Duration = 0ns; }   // typed: oldest_unacked is native Duration (was oldest_unacked_ns Int)
     closure delivery { captures: sent, acked, last_error; epoch inline; }
     fn inject(subject: String, data: Bytes);              // as though the server sent it
     fn inject_reply(subject: String, reply: String, data: Bytes);   // as though pulled (2026-10-31)
@@ -1694,26 +1912,43 @@ locus NatsFramer { fn feed(b: Bytes); fn next() -> Bool; fn clear(); }   // byte
 ### `pond/agent/llm/` — alias `llm`
 
 ```hale
-type LlmMsg      { role: String; content: String; }
+// strong-typing pass (hale 0.55.1): role, stop_reason and the failure
+// vocabulary are closed @wire_case(snake) enums. Role / StopReason carry
+// an `Other(String)` `json:",other"` arm so an unmodelled vendor value
+// round-trips verbatim instead of failing the parse.
+@wire_case(snake)
+type Role = enum { System, User, Assistant, Tool, Other(String) `json:",other"` };
+@wire_case(snake)
+type StopReason = enum { EndTurn, MaxTokens, StopSequence, ToolUse,
+                          Other(String) `json:",other"` };
+@wire_case(snake)
+type LlmErrKind = enum { BadUrl, Http, ParseFailed, MissingApiKey,
+                          VendorError, Other(String) `json:",other"` };
+
+type LlmMsg      { role: Role = Role::User; content: String; }
 type LlmRequest  { model: String; system: String;
                    messages: bounded[LlmMsg; 128];   // 2026-07-02: was
                    max_tokens: Int; temperature: Float; }  // tab-separated
-type LlmResponse { text: String; stop_reason: String;
+type LlmResponse { text: String; stop_reason: StopReason = StopReason::Other("");
                    input_tokens: Int; output_tokens: Int; }
-type LlmError    { kind: String; status: Int; detail: String; }
+type LlmError    { kind: LlmErrKind; status: Int; detail: String; }
 
-locus AnthropicClient {
-    params { api_key: String; base_url: String = "https://api.anthropic.com";
+@sealed locus AnthropicClient {
+    params { base_url: String = "https://api.anthropic.com";
              default_model: String = "claude-opus-4-7";
+             max_body: ByteCount = 16MiB;               // (2026-12-21 cut)
+             credential: std::secret::Credential = std::secret::Credential { };   // ONLY credential surface (api_key deleted 2026-12-21)
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn complete(req: LlmRequest) -> LlmResponse fallible(LlmError);
     fn stream(req: LlmRequest) -> ();    // emits Chunk topic
     bus { publish LlmChunk; publish LlmDone; }
 }
 
-locus OpenAiClient {
-    params { api_key: String; base_url: String = "https://api.openai.com";
+@sealed locus OpenAiClient {
+    params { base_url: String = "https://api.openai.com";
              default_model: String = "gpt-4o";
+             max_body: ByteCount = 16MiB;               // (2026-12-21 cut)
+             credential: std::secret::Credential = std::secret::Credential { };   // ONLY credential surface (api_key deleted 2026-12-21)
              tls_options: std::io::tls::Options = std::io::tls::Options { min_version: "1.2" }; }   // (2026-12-06)
     fn complete(req: LlmRequest) -> LlmResponse fallible(LlmError);
     fn stream(req: LlmRequest) -> ();
@@ -1735,7 +1970,11 @@ topic LlmDone  { payload: LlmDoneMsg;  subject: "agent.llm.done";  }
 type ToolSpec  { name: String; description: String; input_schema: String; }
 type ToolCall  { name: String; args_json: String; call_id: String; }
 type ToolResult { call_id: String; content: String; is_error: Bool; }
-type ToolError  { kind: String; detail: String; }
+// strong-typing pass (hale 0.55.1): closed failure vocabulary.
+@wire_case(snake)
+type ToolErrKind = enum { UnknownTool, EmptyName, RegistryFull,
+                           Other(String) `json:",other"` };
+type ToolError  { kind: ToolErrKind = ToolErrKind::UnknownTool; detail: String; }
 
 interface Tool {
     fn spec() -> ToolSpec;
@@ -1753,10 +1992,17 @@ locus Registry {
 ### `pond/agent/conversation/` — alias `conv`
 
 ```hale
-type Message { role: String; content: String; ts: Time; }
+// strong-typing pass (hale 0.55.1): role is a closed @wire_case(snake) enum
+// (Other(String) keeps an unmodelled role verbatim) and max_messages is the
+// bounded MaxMessages Int range.
+@wire_case(snake)
+type Role = enum { System, User, Assistant, Tool, Other(String) `json:",other"` };
+type MaxMessages = Int { range: 1..=10000; };
+
+type Message { role: Role = Role::User; content: String; ts: Time; }
 
 locus Conversation {                      // bounded chat history
-    params { system_prompt: String = ""; max_messages: Int = 100; }
+    params { system_prompt: String = ""; max_messages: MaxMessages = 100; }
     fn append(m: Message) -> ();          // FIFO-evicts at the cap
     fn history_count() -> Int;            // 2026-07-02: replaces the
     fn history_at(i: Int) -> Message;     //  tab-separated history()
@@ -1769,12 +2015,19 @@ topic ConversationUpdated { payload: Message; }
 ### `pond/agent/sandbox/` — alias `sandbox`
 
 ```hale
+// strong-typing pass (hale 0.55.1): closed error vocabulary is a @wire_case
+// enum, and the memory cap is a typed ByteCount, not a bare _mb Int.
+unit B; unit KiB = 1024 B; unit MiB = 1048576 B;
+type ByteCount = quantity Int in B;
+
 type SandboxResult { exit_code: Int; stdout: String; stderr: String; }
-type SandboxError { kind: String; }       // "timeout" | "oom" | "spawn_failed"
+@wire_case(snake)
+type SandboxErrKind = enum { None, Timeout, Oom, SpawnFailed, Io, Unsupported };
+type SandboxError { kind: SandboxErrKind; detail: String; }
 
 locus Sandbox {
-    params { runtime: String = "python3"; timeout_ms: Int = 30000;
-             memory_limit_mb: Int = 512; }
+    params { runtime: String = "python3"; timeout: Duration = 30s;   // native Duration (2026-12-21 cut; was timeout_ms: Int)
+             memory_limit: ByteCount = 512MiB; }                     // 0.55.1: was memory_limit_mb: Int
     fn run_code(code: String) -> SandboxResult fallible(SandboxError);
     fn run_file(path: String) -> SandboxResult fallible(SandboxError);
 }
@@ -1785,7 +2038,9 @@ locus Sandbox {
 ```hale
 type Embedding { id: String; vector: Matrix; metadata: String; }
 type SearchHit { id: String; score: Float; metadata: String; }
-type EmbError { kind: String; }
+@wire_case(snake)
+type EmbErrKind = enum { None, DimMismatch, BadK, ZeroMagnitude, NotFound };
+type EmbError { kind: EmbErrKind; }      // 0.55.1: closed enum, was String
 
 @form(vec)
 locus Store {                            // vector store
@@ -1801,14 +2056,23 @@ locus Store {                            // vector store
 ### `pond/ml/neural/` — alias `nn`
 
 ```hale
+// strong-typing pass (hale 0.55.1): activation is a closed @wire_case enum,
+// the error vocabulary too, and batch_size a bounded Int range.
+@wire_case(snake)
+type Activation = enum { Linear, Relu, Sigmoid, Tanh };   // Layer.activation
+type BatchSize = Int { range: 1..=10000; };               // Trainer.batch_size
+
 type Layer { name: String; weights: Matrix; biases: Matrix;
-             activation: String; }
-type TrainStep { loss: Float; epoch: Int; step: Int; }
-type NnError { kind: String; }
+             activation: Activation; }
+type TrainStep { loss: Float; epoch_idx: Int; step: Int; }
+@wire_case(snake)
+type NnErrKind = enum { None, ShapeMismatch, UnknownActivation, EmptyModel,
+                        DecodeFailed, SnapshotDecodeFailed };
+type NnError { kind: NnErrKind; detail: String; }
 
 locus Model {
     params { name: String; }
-    fn add_dense(input_dim: Int, output_dim: Int, activation: String) -> ();
+    fn add_dense(input_dim: Int, output_dim: Int, activation: Activation) -> ();
 }
 
 // forward is a FREE FN since 2026-06-12 — m90 rejects
@@ -1816,12 +2080,12 @@ locus Model {
 fn forward(model: Model, x: Matrix) -> Matrix fallible(NnError);
 
 locus Trainer {
-    params { model: Model; lr: Float = 0.01; batch_size: Int = 32; }
-    fn fit(xs: Matrix, ys: Matrix, epochs: Int) -> () fallible(NnError);
-    bus { publish TrainStep; }
+    params { lr: Float = 0.01; batch_size: BatchSize = 32; }
+    fn fit(model: Model, xs: Matrix, ys: Matrix, epochs: Int) -> () fallible(NnError);
+    bus { publish TrainStepEvent; }
 }
 
-topic TrainStep { payload: TrainStep; }
+topic TrainStepEvent { payload: TrainStep; subject: "nn.TrainStep"; }
 ```
 
 ---
@@ -1840,15 +2104,19 @@ bitmask (1 bold, 2 dim, 4 italic, 8 underline, 16 reverse,
 events are 1-based terminal cells.
 
 ```hale
-// events
+// events — closed sets are @wire_case(snake) enums, not Strings:
+//   EventKind { None, Key, Mouse, Resize, Paste, Tick, Eof, Move, Quit }
+//   MouseBtn  { None, Left, Middle, Right, ScrollUp, ScrollDown, Release, Move }
+//   (EventKind::parse(s) / EventKind::name(v); same on MouseBtn)
 type Event {
-    kind: String = "none";    // none|key|mouse|paste|tick|resize|eof|quit
+    kind: EventKind = EventKind::None;
     key: String; ch: Int; text: String;
     ctrl: Bool; alt: Bool; shift: Bool;
-    btn: String; x: Int; y: Int;          // mouse
+    btn: MouseBtn = MouseBtn::None;       // mouse
+    x: Int; y: Int;
     w: Int; h: Int;                       // resize
 }
-fn next_event(timeout_ms: Int) -> Event;
+fn next_event(timeout: Duration) -> Event;   // native Duration (2026-12-21 cut; was timeout_ms: Int)
 
 // screen — cell grid + diff renderer
 locus Screen {
@@ -1874,16 +2142,18 @@ interface App {
     fn update(e: Event, s: Screen) -> Bool;   // true = quit
     fn view(s: Screen);
 }
+type Fps = Int { range: 1..=240; };      // Program.fps (frame budget = 1000ms / fps)
 locus Program {
     params { app: App;                    // required
-             fps: Int = 30; mouse: Bool = false;
+             fps: Fps = 30; mouse: Bool = false;
              use_alt_screen: Bool = true;
              max_frames: Int = -1; }      // >= 0 bounds the run
 }
 
 // widgets
+type Percent = Int { range: 0..=100; };  // ProgressBar.pct (set() clamps into range)
 locus Spinner     { fn tick() -> (); fn draw(s: Screen, x: Int, y: Int, fg: Int) -> (); }
-locus ProgressBar { params { pct: Int = 0; }
+locus ProgressBar { params { pct: Percent = 0; }
                     fn set(p: Int) / add(d: Int) -> (); fn done() -> Bool;
                     fn draw(s: Screen, x: Int, y: Int, w: Int, fg: Int) -> (); }
 locus List        { params { items: String = ""; selected: Int = 0; offset: Int = 0; }

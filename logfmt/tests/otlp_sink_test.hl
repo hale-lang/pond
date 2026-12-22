@@ -1,0 +1,130 @@
+// otlp_sink_test — OtlpSink batching, Sink-shape enqueue, severity
+// mapping and the rendered OTLP/JSON payload, all observed without a
+// collector: the batch stays below `batch_size` until the last leg,
+// and the single flush there targets an unreachable loopback port so
+// the last_error_* triple is exercised without a live collector.
+
+import ".." as logfmt;
+
+fn main() {
+    // BatchSize is a bounded Int range (1..=10000): a plain literal
+    // inside the range is accepted, an out-of-range value is clamped
+    // at the boundary by the check.
+    let bs_lo: logfmt::BatchSize = 1;
+    let bs_hi: logfmt::BatchSize = 10000;
+    std::test::assert_eq_int(bs_lo, 1, "BatchSize lower bound");
+    std::test::assert_eq_int(bs_hi, 10000, "BatchSize upper bound");
+
+    let sink = logfmt::OtlpSink {
+        endpoint: "http://127.0.0.1:4318/v1/logs",
+        service_name: "otlp-test",
+        batch_size: 8
+    };
+    std::test::assert_eq_int(sink.batch_size, 8, "batch_size param accepted");
+
+    // ----- fresh sink: nothing pending, nothing posted -----
+    std::test::assert_eq_int(sink.pending_event_count(), 0,
+        "fresh sink has no pending events");
+    std::test::assert_eq_int(sink.batches_count(), 0,
+        "fresh sink has posted no batches");
+    std::test::assert_eq_str(sink.last_error_kind(), "",
+        "no flush error recorded on a fresh sink");
+    std::test::assert_eq_int(sink.last_error_status(), 0,
+        "no flush status recorded on a fresh sink");
+    std::test::assert_eq_str(sink.last_error_detail(), "",
+        "no flush detail recorded on a fresh sink");
+
+    // ----- std::text::Sink shape: write / line / newline enqueue -----
+    sink.write("abc");
+    std::test::assert_eq_int(sink.pending_event_count(), 1,
+        "write enqueues one event");
+    sink.line("def");
+    std::test::assert_eq_int(sink.pending_event_count(), 2,
+        "line enqueues one event");
+    sink.newline();
+    std::test::assert_eq_int(sink.pending_event_count(), 3,
+        "newline enqueues one event");
+
+    // ----- Sink-shape payload: INFO severity + logfmt.text path -----
+    let text_payload = sink.pending_payload();
+    std::test::assert(std::str::index_of(text_payload,
+        "\"severityNumber\": 9") >= 0,
+        "Sink-shape text enqueues at OTLP severityNumber 9 (INFO)");
+    std::test::assert(std::str::index_of(text_payload,
+        "\"severityText\": \"INFO\"") >= 0,
+        "Sink-shape text renders severityText INFO");
+    std::test::assert(std::str::index_of(text_payload,
+        "\"log.path\"") >= 0,
+        "records carry the log.path attribute");
+    std::test::assert(std::str::index_of(text_payload,
+        "\"logfmt.text\"") >= 0,
+        "Sink-shape text uses the logfmt.text path");
+    std::test::assert(std::str::index_of(text_payload,
+        "\"stringValue\": \"otlp-test\"") >= 0,
+        "service.name attribute carries the configured service_name");
+
+    // ----- log.** subscriber shape: severity is preserved -----
+    sink.on_event(std::log::LogEvent {
+        level: 3, msg: "boom", path: "app.db", fields: "", ts: 0
+    });
+    std::test::assert_eq_int(sink.pending_event_count(), 4,
+        "on_event enqueues one event");
+    let err_payload = sink.pending_payload();
+    std::test::assert(std::str::index_of(err_payload,
+        "\"severityNumber\": 17") >= 0,
+        "level 3 (ERROR) maps to OTLP severityNumber 17");
+    std::test::assert(std::str::index_of(err_payload,
+        "\"severityText\": \"ERROR\"") >= 0,
+        "level 3 renders severityText ERROR");
+    std::test::assert(std::str::index_of(err_payload,
+        "\"app.db\"") >= 0,
+        "event path lands in the log.path attribute");
+    std::test::assert(std::str::index_of(err_payload,
+        "\"boom\"") >= 0,
+        "event message lands in body.stringValue");
+
+    // ----- nothing posted yet: the batch stayed below batch_size -----
+    std::test::assert_eq_int(sink.batches_count(), 0,
+        "no batch posted while below batch_size");
+    std::test::assert_eq_str(sink.last_error_kind(), "",
+        "no transport attempted yet");
+
+    // ----- reaching batch_size flushes: the POST to the dead
+    // endpoint fails and the last_error_* triple captures it -----
+    sink.on_event(std::log::LogEvent {
+        level: 1, msg: "fill-1", path: "app", fields: "", ts: 0
+    });
+    sink.on_event(std::log::LogEvent {
+        level: 1, msg: "fill-2", path: "app", fields: "", ts: 0
+    });
+    sink.on_event(std::log::LogEvent {
+        level: 1, msg: "fill-3", path: "app", fields: "", ts: 0
+    });
+    std::test::assert_eq_int(sink.pending_event_count(), 7,
+        "seven events buffered before the batch boundary");
+    sink.on_event(std::log::LogEvent {
+        level: 1, msg: "fill-4", path: "app", fields: "", ts: 0
+    });
+    std::test::assert_eq_int(sink.batches_count(), 1,
+        "reaching batch_size posts a batch");
+    std::test::assert_eq_int(sink.pending_event_count(), 0,
+        "the pending buffer clears after the flush attempt");
+    std::test::assert_eq_int(sink.last_error_status(), 0,
+        "a failed transport leaves the sentinel status 0");
+    std::test::assert(sink.last_error_kind() != "",
+        "the unreachable endpoint is captured in last_error_kind");
+
+    // ----- an empty sink still renders a valid OTLP skeleton -----
+    let empty_payload = sink.pending_payload();
+    std::test::assert(std::str::index_of(empty_payload,
+        "\"logRecords\": []") >= 0,
+        "an empty sink renders an empty logRecords array");
+    std::test::assert(std::str::index_of(empty_payload,
+        "\"logfmt.text\"") < 0,
+        "the cleared buffer leaves no stale records in the payload");
+
+    // ----- flush() on an empty sink is a no-op -----
+    sink.flush();
+    std::test::assert_eq_int(sink.batches_count(), 1,
+        "flush on an empty sink posts nothing");
+}

@@ -241,26 +241,27 @@ locus Panel {
     // ---- Update ----
 
     fn update(e: tui::Event, s: tui::Screen) -> Bool {
-        if e.kind == "quit" {
+        if e.kind == tui::EventKind::Quit {
             self.shutdown_all();
             return true;
         }
-        if e.kind == "tick" {
+        if e.kind == tui::EventKind::Tick {
             self.tick_n = self.tick_n + 1;
             if self.tick_n % 15 == 0 { self.poll_procs(); } // ~2x/s
             if self.tick_n % 5 == 0 { self.refresh_pane(); }
             return false;
         }
-        if e.kind == "key" && e.key == "char" && e.ctrl && e.ch == 99 {
-            self.shutdown_all();
-            return true;
-        }
-        if e.kind == "mouse" {
-            if e.btn == "wheel_up" { self.move_sel(-1); }
-            if e.btn == "wheel_down" { self.move_sel(1); }
+        if e.kind == tui::EventKind::Key && e.key == "char" && e.ctrl
+            && e.ch == 99 {
+                self.shutdown_all();
+                return true;
+            }
+        if e.kind == tui::EventKind::Mouse {
+            if e.btn == tui::MouseBtn::ScrollUp { self.move_sel(-1); }
+            if e.btn == tui::MouseBtn::ScrollDown { self.move_sel(1); }
             return false;
         }
-        if e.kind == "key" {
+        if e.kind == tui::EventKind::Key {
             if e.key == "char" && e.ch == 113 { // q
                 self.shutdown_all();
                 return true;

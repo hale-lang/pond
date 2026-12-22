@@ -3,7 +3,7 @@
 // less-+F-shaped: loads a log file, follows appends live
 // (tail -f), scrolls, filters as you type, colors by level,
 // and highlights filter matches. Pairs naturally with
-// pond/logfmt output (watch a FileSink's file live), but any
+// `std::log::FileSink` output (watch its file live), but any
 // line-oriented file works.
 //
 //   logview <file> [max_frames]
@@ -136,7 +136,7 @@ locus Logview {
     // ---- Update ----
 
     fn update(e: tui::Event, s: tui::Screen) -> Bool {
-        if e.kind == "quit" {
+        if e.kind == tui::EventKind::Quit {
             // Program delivers this once on every quit path —
             // tear the spawned pipeline's process group down.
             if self.cmd_pid > 0 {
@@ -145,7 +145,7 @@ locus Logview {
             }
             return true;
         }
-        if e.kind == "tick" {
+        if e.kind == tui::EventKind::Tick {
             self.poll = self.poll + 1;
             if self.poll % 15 == 0 {
                 self.reload();
@@ -162,23 +162,24 @@ locus Logview {
         let page = s.h - 2;
 
         // Global: Ctrl-C quits in any mode.
-        if e.kind == "key" && e.key == "char" && e.ctrl && e.ch == 99 {
-            return true;
-        }
+        if e.kind == tui::EventKind::Key && e.key == "char" && e.ctrl
+            && e.ch == 99 {
+                return true;
+            }
 
         // Wheel scrolls in any mode.
-        if e.kind == "mouse" {
-            if e.btn == "wheel_up" { self.scroll(-3, page); }
-            if e.btn == "wheel_down" { self.scroll(3, page); }
+        if e.kind == tui::EventKind::Mouse {
+            if e.btn == tui::MouseBtn::ScrollUp { self.scroll(-3, page); }
+            if e.btn == tui::MouseBtn::ScrollDown { self.scroll(3, page); }
             return false;
         }
 
         if self.filtering {
-            if e.kind == "key" && e.key == "enter" {
+            if e.kind == tui::EventKind::Key && e.key == "enter" {
                 self.set_editing(false);
                 return false;
             }
-            if e.kind == "key" && e.key == "esc" {
+            if e.kind == tui::EventKind::Key && e.key == "esc" {
                 self.filter.set_value("");
                 self.set_editing(false);
                 return false;
@@ -187,7 +188,7 @@ locus Logview {
             return false;
         }
 
-        if e.kind == "key" {
+        if e.kind == tui::EventKind::Key {
             if e.key == "char" && e.ch == 113 { return true; } // q
             if e.key == "char" && e.ch == 47 { // /
                 self.set_editing(true);

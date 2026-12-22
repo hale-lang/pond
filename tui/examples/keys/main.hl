@@ -25,12 +25,13 @@ locus KeysDemo {
     }
 
     fn update(e: tui::Event, s: tui::Screen) -> Bool {
-        if e.kind == "key" {
+        if e.kind == tui::EventKind::Key {
             if e.key == "char" && e.ch == 113 { return true; } // q
             if e.key == "esc" { return true; }
         }
-        if e.kind == "key" || e.kind == "mouse" || e.kind == "paste"
-            || e.kind == "resize" {
+        if e.kind == tui::EventKind::Key || e.kind == tui::EventKind::Mouse
+            || e.kind == tui::EventKind::Paste
+            || e.kind == tui::EventKind::Resize {
                 self.n = self.n + 1;
                 let line = to_string(self.n) + "  " + describe(e);
                 if len(self.log) == 0 {
@@ -70,22 +71,22 @@ fn describe(e: tui::Event) -> String {
     if e.alt { mods = mods + "alt+"; }
     if e.shift { mods = mods + "shift+"; }
 
-    if e.kind == "key" {
+    if e.kind == tui::EventKind::Key {
         if e.key == "char" {
             return "key   " + mods + "'" + e.text + "'  (cp "
                 + to_string(e.ch) + ")";
         }
         return "key   " + mods + e.key;
     }
-    if e.kind == "mouse" {
-        return "mouse " + mods + e.btn + " @ " + to_string(e.x)
-            + "," + to_string(e.y);
+    if e.kind == tui::EventKind::Mouse {
+        return "mouse " + mods + tui::MouseBtn::name(e.btn)
+            + " @ " + to_string(e.x) + "," + to_string(e.y);
     }
-    if e.kind == "paste" {
+    if e.kind == tui::EventKind::Paste {
         return "paste " + to_string(len(e.text)) + " bytes: " + e.text;
     }
-    if e.kind == "resize" {
+    if e.kind == tui::EventKind::Resize {
         return "resize " + to_string(e.w) + "x" + to_string(e.h);
     }
-    return e.kind;
+    return tui::EventKind::name(e.kind);
 }

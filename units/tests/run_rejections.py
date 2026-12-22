@@ -33,7 +33,10 @@ EXPECTED = {
         "a component of the catalogue has one quantity",
     ),
     "duplicate_unit": ("unit `m` is declared twice",),
-    "float_quantity": ("a quantity counts an `Int`, and `Float` is not one",),
+    "float_quantity": (
+        "a quantity counts an integer",
+        "`Float` is not one",
+    ),
     "irrational_angle_conversion": ("`rad` is not a unit of", "DegreeAngle"),
     "information_headroom": ("`1EiB`", "overflows an `Int`"),
     "literal_headroom": ("`1Qm`", "overflows an `Int`"),

@@ -46,4 +46,17 @@ fn main() {
     near_eq(e2, -999.0, "q > 1 routes to fallible channel");
     let e3 = stats::quantile(xs, -0.1) or - 999.0;
     near_eq(e3, -999.0, "q < 0 routes to fallible channel");
+
+    // ---- typed closed set: StatsErrKind wire spelling ----
+    let err_empty = stats::StatsError { kind: stats::StatsErrKind::Empty };
+    std::test::assert_eq_str(stats::StatsErrKind::name(err_empty.kind), "empty",
+        "StatsErrKind::Empty wire name");
+    let err_range = stats::StatsError { kind: stats::StatsErrKind::OutOfRange };
+    std::test::assert_eq_str(stats::StatsErrKind::name(err_range.kind), "out_of_range",
+        "StatsErrKind::OutOfRange wire name");
+    let parsed = stats::StatsErrKind::parse("out_of_range") or stats::StatsErrKind::Empty;
+    std::test::assert(
+        parsed == stats::StatsErrKind::OutOfRange,
+        "StatsErrKind::parse(out_of_range)",
+    );
 }

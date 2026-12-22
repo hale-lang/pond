@@ -42,13 +42,33 @@
 // (dequeue parses the tab-separated row). `payload` is parsed as
 // the row remainder so embedded TABS are safe, but a NEWLINE in
 // the payload is not.
+//
+// Strong-typing pass (hale 0.55.1): `id` is the distinct `JobId`
+// identity (construct with `JobId(n)`, read back with `Int(id)`),
+// `max_attempts` is the bounded `AttemptLimit` (1..=100), and
+// `JobError.kind` is the closed `JobErrKind` @wire_case(snake) enum —
+// an unknown failure class cannot be constructed.
+/// One queued unit of work as it lives in the queue table: `id` is the
+/// row id stamped by `dequeue()`, `kind` / `payload` the discriminator
+/// and opaque arguments, `attempt` / `max_attempts` the retry budget.
 type Job {
-    id: Int = 0;
+    /// Queue row identity stamped by `dequeue()` (JobId(0) = "not from
+    /// the queue", e.g. a hand-built Job).
+    id: JobId = JobId(0);
     kind: String = "";
     payload: String = "";
     attempt: Int = 0;
-    max_attempts: Int = 3;
+    /// Retry budget cap, 1..=100 (after which a failing job is
+    /// dead-lettered).
+    max_attempts: AttemptLimit = 3;
 }
+
+/// Queue row identity (distinct Int — a plain Int is not a job id).
+/// Construct with `JobId(n)`, read back with `Int(id)`.
+type JobId = distinct Int;
+
+/// Retry budget cap on a Job: 1..=100 attempts.
+type AttemptLimit = Int { range: 1..=100; };
 
 // JobResult — what a JobHandler returns per invocation.
 //
@@ -56,6 +76,8 @@ type Job {
 // `ok = false` → the worker calls `fail(job_id, retry: ...)`
 // where `retry` is `attempt + 1 < max_attempts`. `detail` is a
 // short human-readable diagnostic.
+/// What a JobHandler returns per invocation: ok=true acks the row,
+/// ok=false fails it with `detail` as the diagnostic.
 type JobResult {
     ok: Bool = false;
     detail: String = "";
@@ -63,16 +85,25 @@ type JobResult {
 
 // JobError — fallible(JobError) payload across the queue surface.
 //
-// `kind` is one of:
-//   "empty"        — `dequeue()` found no ready row to claim (idle).
-//   "db"           — the underlying sqlite call failed; `detail`
-//                    carries the wrapped DbError kind + detail.
-//   "not_found"    — `ack(id)` / `fail(id, _)` found no in_flight
-//                    row with that id (already acked, never
-//                    claimed, or never enqueued).
+// `kind` (`JobErrKind`, snake_case on the wire) is one of:
+//   Empty     — `dequeue()` found no ready row to claim (idle).
+//   Db        — the underlying sqlite call failed; `detail`
+//               carries the wrapped SqliteErrKind + detail.
+//   NotFound  — `ack(id)` / `fail(id, _)` found no in_flight
+//               row with that id (already acked, never
+//               claimed, or never enqueued).
 // `detail` is the human-readable explanation suitable for log
 // emission.
+/// Failure class carried by `JobError.kind`. Wire spelling is
+/// snake_case (`JobErrKind::parse(s)` / `JobErrKind::name(v)`).
+@wire_case(snake)
+/// `JobError.kind`: None (success) | Empty | Db | NotFound.
+type JobErrKind = enum { None, Empty, Db, NotFound };
+
+/// fallible(JobError) payload across the queue surface: `kind` is the
+/// failing class (Empty | Db | NotFound), `detail` is the explanation.
 type JobError {
-    kind: String = "";
+    /// Failure class: None (success) | Empty | Db | NotFound.
+    kind: JobErrKind = JobErrKind::None;
     detail: String = "";
 }

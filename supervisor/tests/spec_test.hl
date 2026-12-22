@@ -13,28 +13,39 @@ fn main() {
     // ----- ChildSpec defaults -----
     let d = sup::ChildSpec { };
     std::test::assert_eq_str(d.name, "", "ChildSpec.name defaults empty");
-    std::test::assert_eq_str(d.policy, "permanent",
-        "ChildSpec.policy defaults to permanent");
+    std::test::assert(d.policy == sup::RestartPolicy::Permanent,
+        "ChildSpec.policy defaults to Permanent");
+    std::test::assert_eq_str(sup::RestartPolicy::name(d.policy), "permanent",
+        "policy wire name");
 
     // ----- SupStrategy carries its kind verbatim -----
-    let strat = sup::SupStrategy { kind: "one_for_one" };
-    std::test::assert_eq_str(strat.kind, "one_for_one",
+    let strat = sup::SupStrategy::OneForOne;
+    std::test::assert(strat == sup::SupStrategy::OneForOne,
         "SupStrategy kind round-trips");
+    std::test::assert_eq_str(sup::SupStrategy::name(strat), "one_for_one",
+        "SupStrategy wire name");
+    let parsed = sup::SupStrategy::parse("rest_for_one") or sup::SupStrategy::OneForOne;
+    std::test::assert(parsed == sup::SupStrategy::RestForOne,
+        "SupStrategy::parse(rest_for_one)");
+    // An unknown wire name fails parse, so the `or` substitute lands.
+    let bogus = sup::SupStrategy::parse("bogus") or sup::SupStrategy::OneForAll;
+    std::test::assert(bogus == sup::SupStrategy::OneForAll,
+        "unknown strategy name fails parse (or substitute taken)");
 
     // ----- Supervisor before any add_child -----
     let s = sup::Supervisor { strategy: strat };
     std::test::assert_eq_int(s.spec_count, 0, "no specs recorded yet");
     std::test::assert_eq_int(s.children_seen, 0, "no children accepted yet");
     std::test::assert_eq_int(s.max_restarts, 3, "max_restarts defaults to 3");
-    std::test::assert_eq_int(s.window_seconds, 60,
-        "window_seconds defaults to 60");
-    std::test::assert_eq_str(s.lookup_restart("anything"), "permanent",
-        "empty spec table falls back to permanent");
+    std::test::assert_eq_int(s.window / 1s, 60,
+        "window defaults to 60s");
+    std::test::assert(s.lookup_restart("anything") == sup::RestartPolicy::Permanent,
+        "empty spec table falls back to Permanent");
 
     // ----- add_child bookkeeping -----
-    let a = sup::ChildSpec { name: "alpha", policy: "permanent" };
-    let b = sup::ChildSpec { name: "beta", policy: "transient" };
-    let c = sup::ChildSpec { name: "gamma", policy: "temporary" };
+    let a = sup::ChildSpec { name: "alpha", policy: sup::RestartPolicy::Permanent };
+    let b = sup::ChildSpec { name: "beta", policy: sup::RestartPolicy::Transient };
+    let c = sup::ChildSpec { name: "gamma", policy: sup::RestartPolicy::Temporary };
     s.add_child(a, "alpha");
     s.add_child(b, "beta");
     s.add_child(c, "gamma");
@@ -45,16 +56,16 @@ fn main() {
         "spec_restarts parallel to spec_names");
 
     // ----- lookup_restart: first / middle / last / miss -----
-    std::test::assert_eq_str(s.lookup_restart("alpha"), "permanent",
+    std::test::assert(s.lookup_restart("alpha") == sup::RestartPolicy::Permanent,
         "first entry found");
-    std::test::assert_eq_str(s.lookup_restart("beta"), "transient",
+    std::test::assert(s.lookup_restart("beta") == sup::RestartPolicy::Transient,
         "middle entry found");
-    std::test::assert_eq_str(s.lookup_restart("gamma"), "temporary",
+    std::test::assert(s.lookup_restart("gamma") == sup::RestartPolicy::Temporary,
         "last entry found");
-    std::test::assert_eq_str(s.lookup_restart("delta"), "permanent",
-        "unregistered child defaults to permanent");
-    std::test::assert_eq_str(s.lookup_restart("alph"), "permanent",
+    std::test::assert(s.lookup_restart("delta") == sup::RestartPolicy::Permanent,
+        "unregistered child defaults to Permanent");
+    std::test::assert(s.lookup_restart("alph") == sup::RestartPolicy::Permanent,
         "prefix of a registered name is NOT a match");
-    std::test::assert_eq_str(s.lookup_restart(""), "permanent",
+    std::test::assert(s.lookup_restart("") == sup::RestartPolicy::Permanent,
         "empty name is not a match");
 }

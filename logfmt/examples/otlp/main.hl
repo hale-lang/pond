@@ -1,0 +1,49 @@
+// logfmt/examples/otlp — OtlpSink demo: enqueue a few log events and
+// print the OTLP/JSON payload the next flush would POST, without
+// talking to a collector (the transport stays idle while the batch
+// is below `batch_size` and no flush() is called).
+//
+// The payload shows the wire shape: resourceLogs[].resource.attributes
+// (service.name), scopeLogs[].logRecords[] with severityNumber /
+// severityText / body.stringValue and the log.path attribute.
+//
+// Build + run:
+//   hale build logfmt/examples/otlp/
+//   ./logfmt/examples/otlp/otlp
+//
+// Catalog mapping: App locus (pattern 1); run() delegates to a free
+// helper per the lifecycle-return rule.
+
+import "../.." as logfmt;
+
+locus OtlpDemo {
+    run() {
+        drive();
+    }
+}
+
+fn main() {
+    OtlpDemo { };
+}
+
+fn drive() {
+    // Batch far above the events enqueued here, so nothing flushes and
+    // the payload can be inspected before any POST attempt.
+    let sink = logfmt::OtlpSink {
+        endpoint: "http://127.0.0.1:4318/v1/logs",
+        service_name: "otlp-demo",
+        batch_size: 16
+    };
+
+    // std::text::Sink shape: every text call enqueues at INFO.
+    sink.line("service starting");
+
+    // log.** subscriber shape: preserves the source severity.
+    sink.on_event(std::log::LogEvent {
+        level: 2, msg: "slow query", path: "demo.db", fields: "", ts: 0
+    });
+
+    println("pending events: ", sink.pending_event_count());
+    println("batches posted: ", sink.batches_count());
+    println(sink.pending_payload());
+}

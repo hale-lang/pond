@@ -14,16 +14,21 @@
 // three are kept in lockstep; the Store's add/remove are the
 // only mutators.
 
+/// Internal parallel buffer of stored embedding ids (lockstep with
+/// `MetaBuf` and `FloatBuf`; Store's add/remove are the only mutators).
 @form(vec)
 locus IdBuf {
     capacity { heap data of String; }
 }
 
+/// Internal parallel buffer of stored embedding metadata strings.
 @form(vec)
 locus MetaBuf {
     capacity { heap data of String; }
 }
 
+/// Internal parallel buffer of stored embedding floats (row-major,
+/// `dim` floats per stored row).
 @form(vec)
 locus FloatBuf {
     capacity { heap data of Float; }

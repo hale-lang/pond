@@ -9,7 +9,7 @@
 //
 //   type SpanId { id: String; }
 //   type Span   { id: SpanId; parent: SpanId; name: String;
-//                 start_ns: Int; end_ns: Int; attrs: String; }
+//                 start: Duration; end: Duration; attrs: String; }
 //
 // The locus tower's nesting maps directly onto Span.parent —
 // every span declares the SpanId of the enclosing scope. An
@@ -23,58 +23,39 @@
 // Tracer's storage shape. `add_attr(id, k, v)` appends one entry
 // at the Tracer; sinks parse on the way out.
 
-// SpanId — opaque identifier for one open or completed span.
-//
-// Wrapping a bare String in a single-field record keeps the
-// contract honest: SpanId is a *distinct* type from "any
-// String", so a caller can't accidentally pass a name or path
-// where an id was wanted. Cost is one extra struct allocation
-// per id; spans are coarse compared to that allocation.
-//
-// `id` is a monotonically increasing decimal-string counter
-// assigned by the Tracer (`"1"`, `"2"`, ...). Empty `id` ("")
-// is the root sentinel — a span with `parent.id == ""` has no
-// parent.
+/// Opaque identifier for one open or completed span: a distinct single-field
+/// record so a name or path can't be passed where an id was wanted. `id` is a
+/// monotonically increasing decimal string; "" is the root sentinel.
 type SpanId {
+    /// Decimal-string span id assigned by the Tracer; "" means root.
     id: String = "";
 }
 
-// Span — one completed (or about-to-be-completed) trace span.
-//
-// Published as the `SpanCompleted` topic payload at `end_span`.
-// Sinks (OTLP exporter, JSON logger, in-process tree printer)
-// consume the topic and project the Span however they need.
-//
-// `start_ns` / `end_ns` are nanoseconds-since-an-unspecified-
-// reference per std::time::monotonic's contract — meaningful
-// for elapsed-time differences only. Duration is i64 ns at the
-// codegen layer; stored here as Int so the consumer doesn't
-// have to thread Duration around (Span is a wire-ish record
-// crossing topic boundaries; Int is the simpler shape).
-//
-// `attrs` carries zero or more `key=value\t` entries plus a
-// trailing tab. Empty string means no attributes. Parsers
-// tokenize on `\t` and split each entry on the first `=`.
+/// One completed (or about-to-be-completed) trace span, published as the
+/// SpanCompleted topic payload at end_span. `start`/`end` are native Duration
+/// readings from `std::time::monotonic()` for elapsed-time differences only;
+/// `attrs` is `key=value\t...` (empty means none).
 type Span {
     id: SpanId;
     parent: SpanId;
     name: String = "";
-    start_ns: Int = 0;
-    end_ns: Int = 0;
+    start: Duration = 0ns;
+    end: Duration = 0ns;
     attrs: String = "";
 }
 
-// TraceError — fallible(TraceError) payload for export_otlp.
-//
-// Per the v0.8.1 two-channel rule, `export_otlp` carries
-// `fallible(TraceError)` directly (the pre-v0.8.1
-// non-fallible-method + `self.last_error_*` workaround is
-// retired). `kind` is a short machine-readable tag
-// ("transport_unsupported", "io", ...); `detail` is the
-// human-readable diagnostic. Underlying IoError from the HTTP
-// transport is translated into this shape at the call site via
-// `... or fail TraceError { ... }`.
+/// Which failure a `TraceError` describes (wire spelling snake_case:
+/// `TraceErrKind::parse(s)` / `TraceErrKind::name(v)`; `Non2xx` reads as
+/// "non2xx" on the wire).
+@wire_case(snake)
+/// Kind of a trace export failure: None | Io | Non2xx.
+type TraceErrKind = enum { None, Io, Non2xx };
+
+/// fallible(TraceError) payload for export_otlp: `kind` names the failure
+/// class (Io = transport failed, Non2xx = collector rejected) and `detail`
+/// the human-readable diagnostic.
 type TraceError {
-    kind: String = "";
+    /// Failure class: None | Io | Non2xx.
+    kind: TraceErrKind = TraceErrKind::None;
     detail: String = "";
 }

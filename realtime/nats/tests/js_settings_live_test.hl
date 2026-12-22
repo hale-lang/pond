@@ -35,12 +35,12 @@ fn main() {
     let spec = nats::StreamSpec {
         name: stream,
         subjects: subj + ".>",
-        retention: "workqueue",
-        max_age_ms: 60000,
+        retention: nats::Retention::WorkQueue,
+        max_age: 60s,
         max_msgs_per_subject: 2,
-        discard: "new",
+        discard: nats::Discard::New,
         discard_new_per_subject: true,
-        duplicate_window_ms: 1000,
+        duplicate_window: 1s,
         allow_msg_ttl: true,
     };
     nats::js_stream_create_with(c, spec) or discard;
@@ -75,12 +75,12 @@ fn main() {
     let wider = nats::StreamSpec {
         name: stream,
         subjects: subj + ".>",
-        retention: "workqueue",
-        max_age_ms: 60000,
+        retention: nats::Retention::WorkQueue,
+        max_age: 60s,
         max_msgs_per_subject: 3,
-        discard: "new",
+        discard: nats::Discard::New,
         discard_new_per_subject: true,
-        duplicate_window_ms: 1000,
+        duplicate_window: 1s,
         allow_msg_ttl: true,
     };
     c.last_error = "";
@@ -127,7 +127,7 @@ fn main() {
         std::str::starts_with(c.last_error, "jetstream"),
         "a work queue refuses an overlapping consumer: " + c.last_error,
     );
-    let m1 = nats::js_next(c, stream, "wa", 2000) or nats::NatsMsg { };
+    let m1 = nats::js_next(c, stream, "wa", 2s) or nats::NatsMsg { };
     std::test::assert(body(m1) == "a1", "the oldest first: " + body(m1) + " " + c.last_error);
     nats::js_ack(c, m1) or discard;
     c.flush() or discard;
@@ -139,7 +139,7 @@ fn main() {
     c.last_error = "";
     nats::js_consumer_delete(c, stream, "wa") or discard;
     std::test::assert(len(c.last_error) == 0, "deleted: " + c.last_error);
-    let gone = nats::js_next(c, stream, "wa", 300) or nats::NatsMsg { subject: "none" };
+    let gone = nats::js_next(c, stream, "wa", 300ms) or nats::NatsMsg { subject: "none" };
     std::test::assert(gone.subject == "none", "a deleted consumer delivers nothing");
     c.last_error = "";
     nats::js_consumer_delete(c, stream, "wa") or discard;
@@ -157,7 +157,7 @@ fn main() {
         nats::ConsumerSpec {
             durable: "twice",
             filter: subj + ".>",
-            ack_wait_ms: 300,
+            ack_wait: 300ms,
             max_deliver: 2,
         },
     ) or discard;
@@ -178,7 +178,7 @@ fn main() {
     let mut seen_a2 = 0;
     let mut pulls = 0;
     while pulls < 12 {
-        let m = nats::js_next(c, stream, "twice", 700) or nats::NatsMsg { subject: "none" };
+        let m = nats::js_next(c, stream, "twice", 700ms) or nats::NatsMsg { subject: "none" };
         pulls = pulls + 1;
         if m.subject == "none" { break; }
         if body(m) == "a2" { seen_a2 = seen_a2 + 1; } else { nats::js_ack(c, m) or discard; }
@@ -207,7 +207,7 @@ fn main() {
         nats::ConsumerSpec { durable: "ttl", filter: subj + ".ttl" },
     ) or discard;
     std::time::sleep(2500ms);
-    let expired = nats::js_next(c, stream, "ttl", 300) or nats::NatsMsg { subject: "none" };
+    let expired = nats::js_next(c, stream, "ttl", 300ms) or nats::NatsMsg { subject: "none" };
     std::test::assert(expired.subject == "none", "and is gone after it: " + body(expired));
 
     // without allow_msg_ttl the stream refuses a TTL

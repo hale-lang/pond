@@ -37,17 +37,17 @@ locus TwoTurn {
         // wired (the topic exists for downstream consumers like
         // an LLM-client mirror).
         c.append(conv::Message {
-            role: "user",
+            role: conv::Role::User,
             content: "hello",
             ts: `2026-05-16T00:00:00Z`,
         });
         c.append(conv::Message {
-            role: "assistant",
+            role: conv::Role::Assistant,
             content: "hi there",
             ts: `2026-05-16T00:00:01Z`,
         });
         c.append(conv::Message {
-            role: "user",
+            role: conv::Role::User,
             content: "how are you",
             ts: `2026-05-16T00:00:02Z`,
         });
@@ -60,7 +60,7 @@ locus TwoTurn {
         let mut i = 0;
         while i < n {
             let m = c.history_at(i);
-            println("[two-turn]   ", m.role, ": ", m.content);
+            println("[two-turn]   ", conv::Role::name(m.role), ": ", m.content);
             i = i + 1;
         }
     }

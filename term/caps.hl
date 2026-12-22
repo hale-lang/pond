@@ -5,21 +5,34 @@
 // profile should output use right now?
 //
 // Precedence:
-//   1. NO_COLOR set            → plain (0), always.
+//   1. NO_COLOR set            → Ascii, always.
 //   2. FORCE_COLOR / CLICOLOR_FORCE set (non-"0") → skip the
 //      tty check (CI pipes that still want color).
-//   3. stdout not a tty (and not forced) → plain (0).
-//   4. COLORTERM truecolor/24bit → truecolor (3).
-//   5. TERM "dumb" → plain; contains "truecolor" → 3;
-//      contains "256color" → 2; anything else → ansi16 (1).
+//   3. stdout not a tty (and not forced) → Ascii.
+//   4. COLORTERM truecolor/24bit → TrueColor.
+//   5. TERM "dumb" → Ascii; contains "truecolor" → TrueColor;
+//      contains "256color" → Ansi256; anything else → Ansi16.
+//
+// Strong-typing pass (hale 0.55.1): the profile vocabulary is the
+// `@wire_case(snake)` enum `ColorProfile` (Auto | Ascii | Ansi16 |
+// Ansi256 | TrueColor), not a magic Int — `ColorProfile::parse(s)` /
+// `ColorProfile::name(v)` round-trip the snake wire spelling.
 
-const PROFILE_NONE: Int = 0;
-const PROFILE_ANSI16: Int = 1;
-const PROFILE_ANSI256: Int = 2;
-const PROFILE_TRUECOLOR: Int = 3;
+/// Color profile vocabulary carried by `Console.profile` and
+/// `Styler.profile`. Wire spelling is snake_case (`ColorProfile::parse(s)`
+/// / `ColorProfile::name(v)`), so an unknown profile cannot be constructed.
+/// `Auto` = resolve from the environment at birth/use (`detect_profile()`);
+/// `Ascii` = plain text (no escapes); `Ansi16` / `Ansi256` / `TrueColor`
+/// name the color depth `Styler` downgrades to.
+@wire_case(snake)
+/// Color profile: Auto | Ascii | Ansi16 | Ansi256 | TrueColor.
+type ColorProfile = enum { Auto, Ascii, Ansi16, Ansi256, TrueColor };
 
-fn detect_profile() -> Int {
-    if std::env::var_exists("NO_COLOR") { return 0; }
+/// Detect the color profile to use from the environment: NO_COLOR,
+/// FORCE_COLOR / CLICOLOR_FORCE, tty-ness, COLORTERM and TERM, in
+/// that precedence. Never returns `Auto`.
+fn detect_profile() -> ColorProfile {
+    if std::env::var_exists("NO_COLOR") { return ColorProfile::Ascii; }
 
     let mut forced = false;
     if std::env::var_exists("FORCE_COLOR") {
@@ -29,23 +42,22 @@ fn detect_profile() -> Int {
         if std::env::var("CLICOLOR_FORCE") != "0" { forced = true; }
     }
 
-    if !forced && !is_tty(1) { return 0; }
+    if !forced && !is_tty(1) { return ColorProfile::Ascii; }
 
     let colorterm = std::env::var("COLORTERM");
-    if colorterm == "truecolor" || colorterm == "24bit" { return 3; }
+    if colorterm == "truecolor" || colorterm == "24bit" {
+        return ColorProfile::TrueColor;
+    }
 
     let t = std::env::var("TERM");
-    if t == "dumb" { return 0; }
-    if std::str::contains(t, "truecolor") { return 3; }
-    if std::str::contains(t, "256color") { return 2; }
-    return 1;
+    if t == "dumb" { return ColorProfile::Ascii; }
+    if std::str::contains(t, "truecolor") { return ColorProfile::TrueColor; }
+    if std::str::contains(t, "256color") { return ColorProfile::Ansi256; }
+    return ColorProfile::Ansi16;
 }
 
-// Human-readable profile name for diagnostics.
-fn profile_name(p: Int) -> String {
-    if p == 0 { return "plain"; }
-    if p == 1 { return "ansi16"; }
-    if p == 2 { return "ansi256"; }
-    if p == 3 { return "truecolor"; }
-    return "unknown";
+/// Human-readable profile name for diagnostics (the enum's own wire
+/// spelling: "auto" | "ascii" | "ansi16" | "ansi256" | "true_color").
+fn profile_name(p: ColorProfile) -> String {
+    return ColorProfile::name(p);
 }

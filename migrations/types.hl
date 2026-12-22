@@ -3,45 +3,89 @@
 // Migration is one schema-change unit, registered into a
 // `Migrations` set (migrate.hl) by the app. `down_sql` is
 // optional: empty string means the migration is irreversible —
-// down()/goto() below it fail with kind="irreversible" BEFORE
-// running anything.
+// down()/goto() below it fail with kind=MigrationErrKind::Irreversible
+// BEFORE running anything.
+//
+// Strong-typing pass (hale 0.55.1): `version` is the distinct
+// `MigrationVersion` id type (a bare Int can no longer be mistaken for
+// a version), and `MigrationError.kind` is the closed `MigrationErrKind`
+// @wire_case(snake) enum — an unknown kind cannot be constructed.
+
+/// One schema-change unit registered in a `Migrations` set: version,
+/// name, up_sql and the optional down_sql ("" means irreversible).
 type Migration {
-    version: Int = 0; // strictly ascending, >= 1
+    /// Monotonic schema version: unique, and registered versions must be
+    /// strictly ascending.
+    version: MigrationVersion = MigrationVersion(0);
     name: String = ""; // human label, recorded in the tracking table
     up_sql: String = "";
     down_sql: String = ""; // "" = irreversible
 }
 
+/// Migration version identity (distinct Int — a plain Int is not a
+/// version). Construct with `MigrationVersion(n)`, read back with
+/// `Int(v)`.
+type MigrationVersion = distinct Int;
+
 // MigrationError — the fallible(MigrationError) payload for every
 // Migrator operation.
 //
-// `kind` vocabulary:
-//   "bad_set"          — the registered set is invalid (empty,
-//                        non-ascending / duplicate versions, or an
-//                        empty name); nothing was run
-//   "ensure_failed"    — tracking-table bringup/upgrade DDL failed
-//   "dirty"            — the tracking table has dirty rows from an
-//                        earlier failed run whose rollback also
-//                        failed; refuse everything until force(v)
-//   "lock_failed"      — advisory-lock acquisition failed (postgres)
-//   "not_found"        — goto() target not in the set, or an
-//                        applied version has no set entry to revert
-//   "irreversible"     — a revert step's down_sql is empty
-//   "migration_failed" — a step's SQL failed and the transaction
-//                        rolled back cleanly (schema unchanged)
-//   "rollback_failed"  — a step's SQL failed AND the rollback
-//                        failed; connection state unknown, a dirty
-//                        marker was written (best effort)
-//   "force_failed"     — force(v)'s tracking-table repair failed
+// `kind` vocabulary (`MigrationErrKind`, snake_case on the wire):
+//   bad_set          — the registered set is invalid (empty,
+//                      non-ascending / duplicate versions, or an
+//                      empty name); nothing was run
+//   ensure_failed    — tracking-table bringup/upgrade DDL failed
+//   dirty            — the tracking table has dirty rows from an
+//                      earlier failed run whose rollback also
+//                      failed; refuse everything until force(v)
+//   lock_failed      — advisory-lock acquisition failed (postgres)
+//   not_found        — goto() target not in the set, or an
+//                      applied version has no set entry to revert
+//   irreversible     — a revert step's down_sql is empty
+//   migration_failed — a step's SQL failed and the transaction
+//                      rolled back cleanly (schema unchanged)
+//   rollback_failed  — a step's SQL failed AND the rollback
+//                      failed; connection state unknown, a dirty
+//                      marker was written (best effort)
+//   force_failed     — force(v)'s tracking-table repair failed
 //
 // `version` / `name` identify the migration a step-level failure
-// belongs to (0 / "" for set-level failures). `engine_code`
-// carries the backend-native code from the underlying db::DbError;
-// `detail` is the human-readable explanation, prefixed with the
-// failing stage ("up_sql: ...", "record: ...", "commit: ...").
+// belongs to (MigrationVersion(0) / "" for set-level failures).
+// `engine_code` carries the backend-native code from the underlying
+// db::DbError; `detail` is the human-readable explanation, prefixed
+// with the failing stage ("up_sql: ...", "record: ...",
+// "commit: ...").
+/// Failure class carried by `MigrationError.kind`. Wire spelling is
+/// snake_case (`MigrationErrKind::parse(s)` / `MigrationErrKind::name(v)`).
+@wire_case(snake)
+/// `MigrationError.kind`: None (success) | BadSet | EnsureFailed | Dirty |
+/// LockFailed | NotFound | Irreversible | MigrationFailed |
+/// RollbackFailed | ForceFailed.
+type MigrationErrKind = enum {
+    None,
+    BadSet,
+    EnsureFailed,
+    Dirty,
+    LockFailed,
+    NotFound,
+    Irreversible,
+    MigrationFailed,
+    RollbackFailed,
+    ForceFailed
+};
+
+/// fallible(MigrationError) payload for every Migrator op: `kind` is the
+/// failing class, `version` / `name` the migration it belongs to (zero
+/// for set-level failures), `engine_code` the backend-native code and
+/// `detail` the human-readable explanation.
 type MigrationError {
-    kind: String = "";
-    version: Int = 0;
+    /// Failure class: None (success) | BadSet | EnsureFailed | Dirty |
+    /// LockFailed | NotFound | Irreversible | MigrationFailed |
+    /// RollbackFailed | ForceFailed.
+    kind: MigrationErrKind = MigrationErrKind::None;
+    /// Migration version the failure belongs to (MigrationVersion(0) for
+    /// set-level failures).
+    version: MigrationVersion = MigrationVersion(0);
     name: String = "";
     detail: String = "";
     engine_code: Int = 0;

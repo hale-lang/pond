@@ -43,12 +43,12 @@ locus EchoTap {
             reconnect_max: 10s,
             ping_interval: 30s,
             pong_timeout: 10s,
-            recv_chunk: 4096,
+            recv_chunk: 4KiB,
         };
 
         let mut bail = false;
         if !conn.open() {
-            println("[echo] open failed: kind=", conn.last_error.kind,
+            println("[echo] open failed: kind=", ws::WsErrKind::name(conn.last_error.kind),
                 " detail=", conn.last_error.detail);
             bail = true;
         } else {
@@ -65,14 +65,15 @@ locus EchoTap {
                 if conn.read_msg() {
                     seen = seen + 1;
                     let m = conn.last_message;
-                    if m.kind == "text" {
+                    if m.kind == ws::WsMsgKind::Text {
                         println("[echo] text #", seen, ": ", m.text);
                     } else {
-                        println("[echo] ", m.kind, " #", seen,
+                        println("[echo] ", ws::WsMsgKind::name(m.kind), " #", seen,
                             " (", len(m.bytes), " bytes)");
                     }
                 } else {
-                    println("[echo] error: kind=", conn.last_error.kind,
+                    println("[echo] error: kind=",
+                        ws::WsErrKind::name(conn.last_error.kind),
                         " detail=", conn.last_error.detail);
                     bail = true;
                 }

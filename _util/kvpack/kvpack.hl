@@ -1,11 +1,9 @@
 // pond/_util/kvpack -- tab-separated key=value walker.
 //
 // Consolidates the `get_value` / `set_value` lookup pattern that
-// surfaces with the same shape across:
+// surfaces with the same shape on code like:
 //
 //   - pond/sessions::Session.data        (`k1=v1\tk2=v2\t...`)
-//   - pond/router::RouteParams.path_kv   (same wire shape)
-//   - pond/metrics::Labels.kv            (same wire shape)
 //
 // Each lib's user-facing type wraps a single String field, so the
 // kvpack helpers operate on the String directly -- consumers
@@ -21,13 +19,13 @@
 //     let v = k.get(packed_str, "user_id");
 //     let packed2 = k.set(packed_str, "user_id", "42");
 
+/// Tab-separated key=value walker: get, set, has over packed Strings.
 locus KvPack {
     params { }
 
-    // get(data, key) -- look up `key` in a tab-separated
-    // `k1=v1\tk2=v2\t...` block. Returns "" if absent
-    // (sentinel-shape; matches every consumer's existing
-    // "couldn't compute" pattern).
+    /// Look up `key` in a tab-separated `k1=v1\tk2=v2\t...` block.
+    /// Returns "" if absent (sentinel-shape; matches every consumer's
+    /// existing "couldn't compute" pattern).
     fn get(data: String, key: String) -> String {
         let total = len(data);
         if total <= 0 { return ""; }
@@ -57,9 +55,9 @@ locus KvPack {
         return "";
     }
 
-    // set(data, key, val) -- return a new packed String with
-    // `key=val` either replacing the existing pair or appended.
-    // @unbounded: rebuilds the pack, bounded by the input string's entry count.
+    /// Return a new packed String with `key=val` either replacing the
+    /// existing pair or appended.
+    /// @unbounded: rebuilds the pack, bounded by the input string's entry count.
     @unbounded
     fn set(data: String, key: String, val: String) -> String {
         let total = len(data);
@@ -107,7 +105,7 @@ locus KvPack {
         return out;
     }
 
-    // has(data, key) -- predicate variant for `key in data`.
+    /// Predicate variant for `key in data`.
     fn has(data: String, key: String) -> Bool {
         return self.get(data, key) != "" || self.__present_empty(data, key);
     }

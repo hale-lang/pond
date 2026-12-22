@@ -68,48 +68,50 @@ import "../../math/matrix" as mat;
 // shared type can build one from this pair at the boundary. See
 // FRICTION.log § pond/ml/neural, "cross-seed qualified-type
 // codegen".
+/// Version record for the state-mirroring surface: `generation` bumps on
+/// each `apply_delta`, `era` is the owner's era counter.
 type NnVersion {
     generation: Int = 0;
     era: Int = 0;
 }
 
+/// Flat-parameter neural network model (toy dense layers). Owns a Float
+/// @form(vec) of all weights then biases concatenated, a `meta_csv`
+/// layer table, and the version/generation fields for state mirroring:
+/// `version()`, `snapshot_bytes()`, and `apply_delta(d)`.
 @form(vec)
 locus Model {
     params {
         name: String = "model";
 
-        // Layer metadata table, one record per layer:
-        //   "in,out,act;in,out,act;..."
+        /// Layer metadata table, one record per layer:
+        /// "in,out,act;in,out,act;...".
         meta_csv: String = "";
+        /// Number of layers registered in `meta_csv`.
         layer_count: Int = 0;
 
-        // Total Float slots consumed in the @form(vec) so far.
-        // Mirrors `self.len()` but read without an `or 0`
-        // addressing site.
+        /// Total Float slots consumed in the @form(vec) so far.
         params_len: Int = 0;
 
-        // Owner state for state-mirroring surface surface.
+        /// Owner state for the state-mirroring surface.
         gen: Int = 0;
         era: Int = 0;
 
-        // PRNG state for Xavier-init weights. Tiny LCG; not
-        // cryptographic — deterministic seeds matter more than
-        // statistical fidelity for a toy trainer.
+        /// PRNG state for Xavier-init weights (tiny LCG; not cryptographic).
         rng_state: Int = 1;
     }
     capacity { heap data of Float; }
 
     // ---- state-mirroring surface ----
 
+    /// Current version record (generation/era) for state mirroring.
     fn version() -> NnVersion {
         return NnVersion { generation: self.gen, era: self.era };
     }
 
-    // Encode the model as:
-    //     meta_csv + "\n" + p0 + "\t" + p1 + "\t" + ... + "\n"
-    // Two newlines partition meta from params; tabs separate
-    // params. ASCII Floats round-trip through to_string +
-    // std::str::parse_float.
+    /// Encode the model as `meta_csv + "\n" + p0 + "\t" + ... + "\n"`
+    /// (meta line, params line; ASCII Floats round-trip through
+    /// to_string / parse_float).
     fn snapshot_bytes() -> Bytes {
         let mut s = self.meta_csv;
         s = s + "\n";
@@ -126,10 +128,10 @@ locus Model {
         return std::bytes::from_string(s);
     }
 
-    // Replace the model's full state from a snapshot-shaped
-    // Bytes payload. Bumps `gen` on success. On a decode failure
-    // routes a kind="decode_failed" NnError up the value channel
-    // and leaves state untouched.
+    /// Replace the model's full state from a snapshot-shaped Bytes
+    /// payload and bump `gen`. Fails with NnError
+    /// { kind: NnErrKind::DecodeFailed } on a decode failure, leaving
+    /// state untouched.
     fn apply_delta(d: Bytes) -> () fallible(NnError) {
         let s = std::str::from_bytes(d);
         let total = len(s);
@@ -147,7 +149,7 @@ locus Model {
         }
         if nl < 0 {
             fail NnError {
-                kind: "decode_failed",
+                kind: NnErrKind::DecodeFailed,
                 detail: "missing newline meta delimiter",
             };
         }
@@ -199,18 +201,11 @@ locus Model {
     // and initializes weights with Xavier-uniform draws scaled by
     // sqrt(1 / input_dim); biases start at 0.0.
     //
-    // `add_dense` is a non-fallible model-building convenience
-    // (CONTRACTS.md: `fn add_dense(...) -> ()`). An unrecognized
-    // activation name is canonicalized to "linear" so the stored
-    // meta_csv always names a known activation; the value-channel
-    // shape mismatches are reported later at `forward`/`train_step`.
-    fn add_dense(input_dim: Int, output_dim: Int, activation: String) {
-        // Validate activation; unknown falls back to linear.
-        let act_raw = canonical_activation(activation);
-        let mut act = act_raw;
-        if act_raw == "unknown" {
-            act = "linear";
-        }
+    /// Append a dense layer with `input_dim -> output_dim` and the given
+    /// `Activation`, allocating its weight (Xavier-uniform initialized)
+    /// and zero bias windows in the param buffer.
+    fn add_dense(input_dim: Int, output_dim: Int, activation: Activation) {
+        let act = activation;
         // Compute windows.
         let w_off = self.params_len;
         let w_cnt = output_dim * input_dim;
@@ -237,8 +232,8 @@ locus Model {
         }
         self.params_len = b_off + b_cnt;
 
-        // Append metadata.
-        let act_use = act;
+        // Append metadata (wire spelling of the activation enum).
+        let act_use = Activation::name(act);
         let row = to_string(input_dim) + "," + to_string(output_dim)
             + "," + act_use;
         if self.layer_count == 0 {
@@ -251,10 +246,8 @@ locus Model {
 
     // ---- introspection ----
 
-    // Read back the i-th layer's metadata as a Layer record.
-    // Returns a default Layer (`input_dim=0`) if `i` is out of
-    // range. The metadata walk costs O(layer_count) per call,
-    // which is fine for toy models.
+    /// The i-th layer's metadata as a Layer record (default Layer when
+    /// `i` is out of range).
     fn layer_at(i: Int) -> Layer {
         if i < 0 || i >= self.layer_count {
             return Layer { };
@@ -281,12 +274,15 @@ locus Model {
     // layer in storage order.
     // @unbounded: the sweep is over LAYERS (<= 4 for the supported class), not samples; every Matrix is reclaimed at this call's exit.
     @unbounded
+    /// Single forward + backward + SGD update on one sample; returns
+    /// the per-sample MSE loss. Fails with NnError (NnErrKind::EmptyModel
+    /// / NnErrKind::ShapeMismatch) on the value channel.
     fn train_step(x: mat::Matrix, y: mat::Matrix, lr: Float)
         -> Float fallible(NnError)
     {
         if self.layer_count == 0 {
             fail NnError {
-                kind: "empty_model",
+                kind: NnErrKind::EmptyModel,
                 detail: "train_step() called with no layers",
             };
         }
@@ -294,13 +290,13 @@ locus Model {
         let last = self.layer_at(self.layer_count - 1);
         if x.len() != first.input_dim {
             fail NnError {
-                kind: "shape_mismatch",
+                kind: NnErrKind::ShapeMismatch,
                 detail: "input length doesn't match first layer input_dim",
             };
         }
         if y.len() != last.output_dim {
             fail NnError {
-                kind: "shape_mismatch",
+                kind: NnErrKind::ShapeMismatch,
                 detail: "target length doesn't match last layer output_dim",
             };
         }
@@ -403,7 +399,7 @@ locus Model {
     // (`load_weights(model, layer)`) as of 2026-06-12 — m90
     // enforcement; see below the locus.
 
-    // In-place SGD update of the weight window.
+    /// In-place SGD update of the layer's weight window.
     fn update_weights(layer: Layer, grad_w: mat::Matrix, lr: Float) {
         let mut i = 0;
         while i < layer.weights_count {
@@ -414,6 +410,7 @@ locus Model {
         }
     }
 
+    /// In-place SGD update of the layer's bias window.
     fn update_biases(layer: Layer, grad_b: mat::Matrix, lr: Float) {
         let mut i = 0;
         while i < layer.biases_count {
@@ -424,8 +421,8 @@ locus Model {
         }
     }
 
-    // LCG PRNG: state = state * 1103515245 + 12345 (glibc).
-    // Returns a Float in [0, 1).
+    /// LCG PRNG (`state * 1103515245 + 12345`, glibc); returns a Float
+    /// in [0, 1).
     fn lcg_next() -> Float {
         let next = self.rng_state * 1103515245 + 12345;
         // Mask to 31 bits to avoid overflow blow-up.
@@ -450,23 +447,27 @@ locus Model {
 // as a length-input_dim vector). Returns an output Matrix of
 // shape output_dim x 1.
 //
-// Empty model → `fail` kind="empty_model". Shape mismatch
+// Empty model → `fail` kind=NnErrKind::EmptyModel. Shape mismatch
 // (input length doesn't match first-layer input_dim) →
-// `fail` kind="shape_mismatch". Both route up the value
+// `fail` kind=NnErrKind::ShapeMismatch. Both route up the value
 // channel; callers address with `or raise` / `or <substitute>`.
 // @unbounded: the sweep is over LAYERS (<= 4 for the supported class); every Matrix is reclaimed at this call's exit.
 @unbounded
+/// Run the model on input `x` (length-input_dim vector) and return the
+/// `output_dim x 1` output Matrix. Fails with NnError
+/// (NnErrKind::EmptyModel / NnErrKind::ShapeMismatch) on the value
+/// channel.
 fn forward(model: Model, x: mat::Matrix) -> mat::Matrix fallible(NnError) {
     if model.layer_count == 0 {
         fail NnError {
-            kind: "empty_model",
+            kind: NnErrKind::EmptyModel,
             detail: "forward() called with no layers",
         };
     }
     let first = model.layer_at(0);
     if x.len() != first.input_dim {
         fail NnError {
-            kind: "shape_mismatch",
+            kind: NnErrKind::ShapeMismatch,
             detail: "input length doesn't match first layer input_dim",
         };
     }
@@ -485,8 +486,8 @@ fn forward(model: Model, x: mat::Matrix) -> mat::Matrix fallible(NnError) {
     return a;
 }
 
-// Build a fresh `output_dim x input_dim` Matrix from the
-// weight window for `layer`. Allocates; caller-owned.
+/// Build a fresh `output_dim x input_dim` Matrix from the weight window
+/// for `layer` (caller-owned).
 fn load_weights(model: Model, layer: Layer) -> mat::Matrix {
     let m = mat::zeros(layer.output_dim, layer.input_dim);
     let mut i = 0;
@@ -498,7 +499,8 @@ fn load_weights(model: Model, layer: Layer) -> mat::Matrix {
     return m;
 }
 
-// Build a fresh `output_dim x 1` Matrix from the bias window.
+/// Build a fresh `output_dim x 1` Matrix from the bias window for
+/// `layer` (caller-owned).
 fn load_biases(model: Model, layer: Layer) -> mat::Matrix {
     let m = mat::zeros(layer.output_dim, 1);
     let mut i = 0;

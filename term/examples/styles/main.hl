@@ -34,10 +34,10 @@ fn drive() {
     show_profile(profile);
 
     println("downgrade ladder — same rgb(255,135,0) at each profile");
-    ladder(3);
-    ladder(2);
-    ladder(1);
-    ladder(0);
+    ladder(term::ColorProfile::TrueColor);
+    ladder(term::ColorProfile::Ansi256);
+    ladder(term::ColorProfile::Ansi16);
+    ladder(term::ColorProfile::Ascii);
     println("");
 
     let got = raw_probe();
@@ -46,7 +46,7 @@ fn drive() {
         " (-1 = timeout, -2 = stdin not a tty / EOF)");
 }
 
-fn ladder(p: Int) {
+fn ladder(p: term::ColorProfile) {
     let st = term::Styler { profile: p };
     println("  ", term::profile_name(p), ": ",
         st.apply(term::Style { fg: term::rgb(255, 135, 0), bold: true },
@@ -59,10 +59,10 @@ fn ladder(p: Int) {
 fn raw_probe() -> Int {
     let raw = term::RawMode { };
     if !raw.is_active() { return -2; }
-    return term::read_byte(50);
+    return term::read_byte(50ms);
 }
 
-fn show_profile(profile: Int) {
+fn show_profile(profile: term::ColorProfile) {
     let st = term::Styler { profile: profile };
 
     let title = term::Style { bold: true, underline: true };

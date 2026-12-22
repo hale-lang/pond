@@ -26,11 +26,11 @@ locus Nats {
 locus Relay {
     params {
         url: String = "";
-        run_for_ms: Int = 0;
+        run_for: Duration = 0s;
         c: nats::NatsClient = nats::NatsClient { name: "relay" };
         ready: Bool = false;
     }
-    // @unbounded: a test fixture's loop, ended by run_for_ms.
+    // @unbounded: a test fixture's loop, ended by run_for.
     @unbounded
     run() {
         self.c.url = self.url;
@@ -38,7 +38,7 @@ locus Relay {
         let sid = self.c.sub_to("pond.nats.adapter_test.out", "") or 0;
         self.c.flush() or discard;
         let started = std::time::monotonic_ns();
-        while std::time::monotonic_ns() - started < self.run_for_ms * 1000000 {
+        while std::time::monotonic_ns() - started < self.run_for / 1ms * 1000000 {
             if self.c.read_msg(20ms) {
                 self.c.pub_msg("pond.nats.adapter_test.in", "", self.c.last.data) or discard;
             }
@@ -53,9 +53,9 @@ main locus App {
         conn: nats::NatsConn = nats::NatsConn {
             subjects: "adapter_test.in",
             subject_prefix: "pond.nats.",
-            run_for_ms: 3000,
+            run_for: 3s,
         };
-        relay: Relay = Relay { run_for_ms: 3000 };
+        relay: Relay = Relay { run_for: 3s };
         got: Int = 0;
         sum: Int = 0;
         last_text: String = "";
@@ -100,8 +100,8 @@ fn main() {
             url: url,
             subjects: "adapter_test.in",
             subject_prefix: "pond.nats.",
-            run_for_ms: 3000,
+            run_for: 3s,
         },
-        relay: Relay { url: url, run_for_ms: 3000 },
+        relay: Relay { url: url, run_for: 3s },
     };
 }

@@ -12,6 +12,8 @@
 // caller (char_width in screen.hl) owns cp == 0 (wide-cell
 // continuation marker) and the < 0x20 control range.
 
+/// Display width (0, 1, or 2) for a scalar codepoint >= 0x20 from the generated
+/// Unicode width table; the caller owns cp == 0 and the < 0x20 control range.
 fn width_lookup(cp: Int) -> Int {
     if cp < 43263 {
         if cp < 5906 {

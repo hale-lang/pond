@@ -7,6 +7,45 @@ fn has(hay: String, needle: String) -> Bool {
     return std::str::index_of(hay, needle) >= 0;
 }
 
+// reveal_text() is legal only inside a locus method (a whole-value
+// comparison consumes the revealed secret in the one statement).
+locus CredCheck {
+    fn reveals(cred: std::secret::Credential, want: String) -> Bool {
+        return cred.reveal_text() == want;
+    }
+}
+
+// A sealed client's params are readable only from inside its own
+// methods, so the client is probed by CALLING it from here: an unset
+// or unready credential fails `missing_api_key` before any dial, and a
+// ready credential clears that gate (the dial itself may still fail —
+// no live network in a test). The client value crosses in as a
+// parameter; `complete()` is a public method, so calling it is legal.
+locus ClientProbe {
+    params { err_kind: String = ""; }
+
+    fn __on_err(e: llm::LlmError) -> llm::LlmResponse {
+        self.err_kind = llm::LlmErrKind::name(e.kind);
+        return llm::LlmResponse { };
+    }
+
+    fn anthropic_kind(c: llm::AnthropicClient) -> String {
+        let req = llm::LlmRequest { model: "probe" };
+        let resp = c.complete(req) or self.__on_err(err);
+        let k = self.err_kind;
+        if len(k) > 0 { return k; }
+        return req.model + ":" + llm::StopReason::name(resp.stop_reason);
+    }
+
+    fn openai_kind(c: llm::OpenAiClient) -> String {
+        let req = llm::LlmRequest { model: "probe" };
+        let resp = c.complete(req) or self.__on_err(err);
+        let k = self.err_kind;
+        if len(k) > 0 { return k; }
+        return req.model + ":" + llm::StopReason::name(resp.stop_reason);
+    }
+}
+
 fn main() {
     // ----- anthropic body: model / max_tokens / system / messages -----
     let req = llm::LlmRequest {
@@ -15,8 +54,8 @@ fn main() {
         max_tokens: 64,
         temperature: 0.7
     };
-    req.messages.push(llm::LlmMsg { role: "user", content: "hello there" }) or discard;
-    req.messages.push(llm::LlmMsg { role: "assistant", content: "hi back" }) or discard;
+    req.messages.push(llm::LlmMsg { role: llm::Role::User, content: "hello there" }) or discard;
+    req.messages.push(llm::LlmMsg { role: llm::Role::Assistant, content: "hi back" }) or discard;
 
     let a = llm::__build_anthropic_body(req, false);
     std::test::assert(has(a, "\"model\": \"claude-test-1\""),
@@ -46,7 +85,7 @@ fn main() {
     // max_tokens <= 0 forces the 1024 default (Anthropic requires the
     // field on the wire); empty system omits the field entirely.
     let bare = llm::LlmRequest { model: "m2" };
-    bare.messages.push(llm::LlmMsg { role: "user", content: "x" }) or discard;
+    bare.messages.push(llm::LlmMsg { role: llm::Role::User, content: "x" }) or discard;
     let ab = llm::__build_anthropic_body(bare, false);
     std::test::assert(has(ab, "\"max_tokens\": 1024"),
         "anthropic defaults max_tokens to 1024 when <= 0");
@@ -94,8 +133,8 @@ fn main() {
     let ar = llm::__parse_anthropic_response(a_resp);
     std::test::assert_eq_str(ar.text, "Hello",
         "anthropic content blocks concatenate");
-    std::test::assert_eq_str(ar.stop_reason, "end_turn",
-        "anthropic stop_reason parsed");
+    std::test::assert(ar.stop_reason == llm::StopReason::EndTurn,
+        "anthropic stop_reason parsed as StopReason::EndTurn");
     std::test::assert_eq_int(ar.input_tokens, 12,
         "anthropic input_tokens from nested usage");
     std::test::assert_eq_int(ar.output_tokens, 5,
@@ -110,12 +149,63 @@ fn main() {
     let orr = llm::__parse_openai_response(o_resp);
     std::test::assert_eq_str(orr.text, "Hi there",
         "openai choices[0].message.content extracted");
-    std::test::assert_eq_str(orr.stop_reason, "stop",
-        "openai finish_reason parsed");
+    std::test::assert(orr.stop_reason == llm::StopReason::EndTurn,
+        "openai finish_reason \"stop\" folds onto StopReason::EndTurn");
     std::test::assert_eq_int(orr.input_tokens, 9,
         "openai prompt_tokens from usage");
     std::test::assert_eq_int(orr.output_tokens, 3,
         "openai completion_tokens from usage");
+
+    // ----- sealed credential surface (0.55 cut: credential is the ONLY
+    // key param; the bare api_key String is gone) -----------------------
+    let unset_cred = std::secret::Credential { };
+    std::test::assert(!unset_cred.ready(),
+        "default Credential { } is not ready");
+    // A sealed locus's params are readable only from inside its own
+    // methods, so a client is probed by CALLING it: a client with no
+    // credential param set (there is no bare `api_key` String any more)
+    // fails `missing_api_key` before it dials anything.
+    let probe = ClientProbe { };
+    std::test::assert_eq_str(
+        probe.anthropic_kind(llm::AnthropicClient { }),
+        "missing_api_key",
+        "AnthropicClient with an unset credential fails LlmErrKind::MissingApiKey");
+    std::test::assert_eq_str(
+        probe.openai_kind(llm::OpenAiClient { }),
+        "missing_api_key",
+        "OpenAiClient with an unset credential fails LlmErrKind::MissingApiKey");
+
+    // `hale test` isolates HALE_VAULT_DIR per test file, so vault-backed
+    // Credentials resolve from a test-only vault entry (never hardcoded
+    // into source params or the developer's own vault).
+    let vault_dir = std::env::var("HALE_VAULT_DIR");
+    if len(vault_dir) > 0 {
+        std::io::fs::write_file(vault_dir + "/llm-ant-test", "sk-ant-sealed") or raise;
+        std::io::fs::write_file(vault_dir + "/llm-open-test", "sk-open-sealed") or raise;
+        let set_cred = std::secret::Credential { vault: "llm-ant-test" };
+        std::test::assert(set_cred.ready(),
+            "vault-backed Credential is ready");
+        let checker = CredCheck { };
+        std::test::assert(checker.reveals(set_cred, "sk-ant-sealed"),
+            "Credential.reveal_text returns the vault entry");
+        // The sealed clients accept a vault-backed credential param —
+        // construction itself is the proof (no api_key field survives).
+        let ac_sec = llm::AnthropicClient {
+            credential: std::secret::Credential { vault: "llm-ant-test" }
+        };
+        let oc_sec = llm::OpenAiClient {
+            credential: std::secret::Credential { vault: "llm-open-test" }
+        };
+        // ... and a ready credential clears the missing_api_key gate:
+        // the probe's kind is never missing_api_key (the dial itself
+        // is allowed to fail — there is no live network here).
+        let av = probe.anthropic_kind(ac_sec);
+        std::test::assert(av != "missing_api_key",
+            "AnthropicClient with a ready credential clears missing_api_key");
+        let ov = probe.openai_kind(oc_sec);
+        std::test::assert(ov != "missing_api_key",
+            "OpenAiClient with a ready credential clears missing_api_key");
+    }
 
     // ----- vendor error envelope ----------------------------------------
     let env = "{\"error\": {\"message\": \"bad key\", \"type\": \"auth\"}}";

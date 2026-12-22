@@ -2,9 +2,9 @@
 //
 // The drop-in upgrade for a program's *own* stdout output —
 // the lane std::log doesn't cover. (For log events, that's
-// pond/logfmt's ConsoleSink; the two compose: ConsoleSink
-// renders what Loggers publish, Console renders what your app
-// says.) One instance per app, constructed once; every method
+// std::log::ConsoleSink; the two compose: ConsoleSink renders
+// what Loggers publish, Console renders what your app says.)
+// One instance per app, constructed once; every method
 // degrades to clean plain text when piped / NO_COLOR'd, so
 // call sites never branch on capability.
 //
@@ -22,19 +22,20 @@
 // the std::text::Sink shape (write/line/newline, plain
 // passthrough) so it slots anywhere a Sink is expected.
 
+/// Console — the stylized println: status lines, rules and key/value
+/// blocks that degrade to plain text when piped or NO_COLOR'd.
 locus Console {
     params {
-        // -1 = detect_profile() at birth. Pass an explicit
-        // profile (e.g. PROFILE_NONE for --no-color flags).
-        profile: Int = -1;
-        // 0 = probe terminal width at birth (fallback 60).
+        /// Color profile; `Auto` (the default) resolves from the
+        /// environment at paint time (`detect_profile()`). Pass an
+        /// explicit profile (e.g. `ColorProfile::Ascii` for
+        /// --no-color flags).
+        profile: ColorProfile = ColorProfile::Auto;
+        /// 0 = probe terminal width at birth (fallback 60).
         out_width: Int = 0;
     }
 
     birth() {
-        if self.profile < 0 {
-            self.profile = detect_profile();
-        }
         if self.out_width == 0 {
             let w = width();
             if w > 0 {
@@ -47,40 +48,46 @@ locus Console {
 
     // ----- std::text::Sink shape (plain passthrough) -----
 
+    /// std::text::Sink write — plain passthrough to stdout.
     fn write(s: String) {
         print(s);
     }
 
+    /// std::text::Sink line — plain passthrough to stdout with a newline.
     fn line(s: String) {
         println(s);
     }
 
+    /// std::text::Sink newline — empty line on stdout.
     fn newline() {
         println("");
     }
 
     // ----- Status lines -----
 
+    /// Info status line on stdout with a cyan "i".
     fn info(s: String) {
         println("  " + self.paint(Style { fg: 6 }, "i") + " " + s);
     }
 
+    /// Success status line on stdout with a green check.
     fn success(s: String) {
         println("  " + self.paint(Style { fg: 2 }, "✓") + " " + s);
     }
 
-    // warn/error → stderr, keeping stdout pipeline-clean.
+    /// warn/error → stderr, keeping stdout pipeline-clean.
     fn warn(s: String) {
         eprintln("  " + self.paint(Style { fg: 3, bold: true }, "!")
                 + " " + s);
     }
 
+    /// Error status line on stderr with a bold red cross.
     fn error(s: String) {
         eprintln("  " + self.paint(Style { fg: 1, bold: true }, "✗")
                 + " " + s);
     }
 
-    // [n/total] step marker, cargo-shaped.
+    /// [n/total] step marker, cargo-shaped.
     fn step(n: Int, total: Int, s: String) {
         println("  " + self.paint(Style { fg: 6, bold: true },
             "[" + to_string(n) + "/" + to_string(total) + "]")
@@ -89,15 +96,16 @@ locus Console {
 
     // ----- Structure -----
 
+    /// Bold underlined title line preceded by a blank line.
     fn title(s: String) {
         println("");
         println(self.paint(Style { bold: true, underline: true }, s));
     }
 
-    // ── label ───────── to the terminal width. Empty label =
-    // bare rule. (Fill count uses the label's byte length —
-    // exact for ASCII labels; a wide-glyph label runs a few
-    // cells short, harmlessly.)
+    /// ── label ───────── to the terminal width. Empty label =
+    /// bare rule. (Fill count uses the label's byte length —
+    /// exact for ASCII labels; a wide-glyph label runs a few
+    /// cells short, harmlessly.)
     fn rule(label: String) {
         let mut bar = "";
         if len(label) == 0 {
@@ -110,24 +118,27 @@ locus Console {
         println(self.paint(Style { dim: true }, bar));
     }
 
-    // Aligned key/value: dim key column, plain value.
+    /// Aligned key/value: dim key column, plain value.
     fn kv(key: String, value: String) {
         println("  " + self.paint(Style { dim: true },
             std::str::pad_right(key, 16, " ")) + value);
     }
 
+    /// Bullet item on stdout with a dim bullet glyph.
     fn bullet(s: String) {
         println("   " + self.paint(Style { dim: true }, "•") + " " + s);
     }
 
     // ----- Escape hatches -----
 
-    // Style a fragment with this console's profile (downgrade
-    // included) without printing it.
+    /// Style a fragment with this console's profile (downgrade
+    /// included) without printing it.
     fn paint(st: Style, s: String) -> String {
         return style_apply(self.profile, st, s);
     }
 
+    /// Style a fragment in foreground color `c` with this console's
+    /// profile (downgrade included) without printing it.
     fn paint_fg(c: Int, s: String) -> String {
         return style_apply(self.profile, Style { fg: c }, s);
     }

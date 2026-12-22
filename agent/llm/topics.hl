@@ -43,8 +43,13 @@
 // conversation) wire `subscribe llm::LlmChunk` against these
 // decls.
 
+/// Payload wrapper for `LlmChunk`: one raw SSE text delta fragment.
 type LlmChunkMsg { payload: String; }
+/// Payload wrapper for `LlmDone`: the assembled final LlmResponse.
 type LlmDoneMsg { payload: LlmResponse; }
 
+/// Bus topic firing once per parsed SSE text delta (`payload.payload`).
 topic LlmChunk { payload: LlmChunkMsg; subject: "agent.llm.chunk"; }
+/// Bus topic firing once at end of a stream with the assembled
+/// LlmResponse (text, stop_reason, usage counts).
 topic LlmDone { payload: LlmDoneMsg; subject: "agent.llm.done"; }

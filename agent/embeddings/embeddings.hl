@@ -55,25 +55,29 @@ import "../../math/matrix" as mat;
 
 // ----- Store locus (pattern 3) -----
 
+/// Local embedding vector store with cosine top-k search. Holds three
+/// parallel child buffers (ids, metadata, and row-major `dim` floats per
+/// row); `add` / `search` / `remove` are the fallible mutators.
 locus Store {
     params {
+        /// Expected vector length; every `add` and `search` must match.
         dim: Int;
         ids: IdBuf = IdBuf { };
         metas: MetaBuf = MetaBuf { };
         flat: FloatBuf = FloatBuf { };
     }
 
-    // Number of stored embeddings.
+    /// Number of stored embeddings.
     fn count() -> Int {
         return self.ids.len();
     }
 
-    // Insert (id, vector, metadata). Fails with EmbError on dim
-    // mismatch (vector.len() != self.dim).
+    /// Insert (id, vector, metadata). Fails with EmbError
+    /// { kind: EmbErrKind::DimMismatch } when vector.len() != self.dim.
     fn add(id: String, vector: mat::Matrix, metadata: String) -> () fallible(EmbError) {
         let n = vector.len();
         if n != self.dim {
-            fail EmbError { kind: "dim_mismatch" };
+            fail EmbError { kind: EmbErrKind::DimMismatch };
         }
         self.ids.push(id);
         self.metas.push(metadata);
@@ -85,14 +89,13 @@ locus Store {
         }
     }
 
-    // Top-k cosine search. Returns Rows whose `csv` is newline-
-    // separated; each row is `id\tscore\tmetadata`. The result is
-    // sorted descending by score. Fails with EmbError on bad `k`
-    // (k <= 0), dim mismatch, or zero-magnitude query. An empty
-    // store (count == 0) returns an empty `Rows { csv: "" }`.
+    /// Top-k cosine search. Returns Rows whose `csv` is newline-separated
+    /// `id\tscore\tmetadata`, sorted descending by score. Fails with
+    /// EmbError on bad `k` (k <= 0), dim mismatch, or zero-magnitude
+    /// query; an empty store returns an empty `Rows { csv: "" }`.
     fn search(query: mat::Matrix, k: Int) -> Rows fallible(EmbError) {
         if k <= 0 {
-            fail EmbError { kind: "bad_k" };
+            fail EmbError { kind: EmbErrKind::BadK };
         }
         let cnt = self.count();
         if cnt == 0 {
@@ -100,11 +103,11 @@ locus Store {
         }
         let qn = query.len();
         if qn != self.dim {
-            fail EmbError { kind: "dim_mismatch" };
+            fail EmbError { kind: EmbErrKind::DimMismatch };
         }
         let q_mag = vector_magnitude_from_matrix(query);
         if q_mag == 0.0 {
-            fail EmbError { kind: "zero_magnitude" };
+            fail EmbError { kind: EmbErrKind::ZeroMagnitude };
         }
         // Compute per-row scores into a parallel Float vec.
         // (Historical note: this loop was forced inline because
@@ -148,20 +151,20 @@ locus Store {
         return Rows { csv: out };
     }
 
-    // Remove the first row whose id equals `id`. Fails with
-    // EmbError { kind: "not_found" } when no row matches. Removal
-    // preserves order of the remaining rows (O(N) shift on each of
-    // the three parallel buffers).
+    /// Remove the first row whose id equals `id`; fails with EmbError
+    /// { kind: EmbErrKind::NotFound } when no row matches. Preserves the
+    /// order of the remaining rows.
     fn remove(id: String) -> () fallible(EmbError) {
         let idx = self.find_id(id);
         if idx < 0 {
-            fail EmbError { kind: "not_found" };
+            fail EmbError { kind: EmbErrKind::NotFound };
         }
         self.remove_at(idx);
     }
 
     // ----- internal helpers (locus methods, infallible) -----
 
+    /// Index of the first stored row whose id equals `id`, or -1.
     fn find_id(id: String) -> Int {
         let n = self.ids.len();
         let mut i = 0;
@@ -178,8 +181,8 @@ locus Store {
         return found;
     }
 
-    // Remove row `idx` from all three parallel buffers, shifting
-    // subsequent rows down. Caller must ensure 0 <= idx < count.
+    /// Remove row `idx` from all three parallel buffers, shifting
+    /// subsequent rows down. Caller must ensure 0 <= idx < count.
     fn remove_at(idx: Int) {
         let n = self.ids.len();
         if idx < 0 {
@@ -217,7 +220,7 @@ locus Store {
         }
     }
 
-    // Compute the row's magnitude from the flat buffer at row r.
+    /// Euclidean magnitude of stored row `r` in the flat buffer.
     fn row_magnitude(r: Int) -> Float {
         let d = self.dim;
         let base = r * d;
@@ -231,7 +234,7 @@ locus Store {
         return std::math::sqrt(acc);
     }
 
-    // Dot product of row r in the flat buffer with `query`.
+    /// Dot product of stored row `r` in the flat buffer with `query`.
     fn row_dot(r: Int, query: mat::Matrix) -> Float {
         let d = self.dim;
         let base = r * d;

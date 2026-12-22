@@ -17,16 +17,14 @@ locus KvPack {
 }
 ```
 
-## Pre-cleanup consumers
+## Where the shape came from
 
-- `pond/sessions/values.hl` — `__get_value`, `__set_value` on
-  `Session.data`.
-- `pond/router/` — `RouteParams.path_kv` accessors.
-- `pond/metrics/` — `Labels.kv` parsing.
-
-The shape operates on plain `String`, so each consumer's user-
-facing wrapping type (`Session`, `RouteParams`, `Labels`) stays
-private; only the underlying String is passed through.
+The walker consolidates the `get_value` / `set_value` lookup
+pattern that converged on `Session.data` (`k1=v1\tk2=v2\t...`) and
+the old `pond/router` / `pond/metrics` label blocks — both of those
+libs have since been retired. The shape operates on plain `String`,
+so each consumer keeps its user-facing wrapping type (`Session`,
+...) private; only the underlying String is passed through.
 
 ## Use
 

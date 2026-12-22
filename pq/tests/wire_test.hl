@@ -24,6 +24,7 @@
 // Run:  hale test pq/
 
 import "../wire" as wire;
+import "../../db" as db;
 
 fn main() {
     // ---- big-endian helpers round-trip ----
@@ -234,20 +235,22 @@ fn main() {
     // which needs the vendored db import to compile and so can't be
     // unit-tested directly in-tree) -- this is the offline
     // "classification level" test: a transient peer-close mid-exchange
-    // must classify as retryable ("io"), never "auth_failed", and the
-    // fail-fast set open() short-circuits on must be exactly the
+    // must classify as retryable (db::DbErrKind::Io), never AuthFailed,
+    // and the fail-fast set open() short-circuits on must be exactly the
     // definitive-outcome kinds.
-    std::test::assert_eq_str(wire::sasl_retryable_kind(), "io",
+    std::test::assert_eq_str(db::DbErrKind::name(wire::sasl_retryable_kind()), "io",
         "a transient peer-close mid-SASL-exchange is classified io (retryable)");
+    std::test::assert(wire::sasl_retryable_kind() == db::DbErrKind::Io,
+        "the retryable kind is the db::DbErrKind::Io value");
     std::test::assert(!wire::is_fail_fast_kind(wire::sasl_retryable_kind()),
         "io is NOT in open()'s fail-fast set -- a transient close must retry");
-    std::test::assert(wire::is_fail_fast_kind("auth_failed"),
+    std::test::assert(wire::is_fail_fast_kind(db::DbErrKind::AuthFailed),
         "auth_failed (rejected password / protocol violation / sig mismatch) is fail-fast");
-    std::test::assert(wire::is_fail_fast_kind("unsupported"),
+    std::test::assert(wire::is_fail_fast_kind(db::DbErrKind::Unsupported),
         "an unsupported auth method is fail-fast");
-    std::test::assert(wire::is_fail_fast_kind("startup_rejected"),
+    std::test::assert(wire::is_fail_fast_kind(db::DbErrKind::StartupRejected),
         "a pre-auth ErrorResponse (bad db name / pg_hba / conn limit) is fail-fast, not retried 8x");
-    std::test::assert(!wire::is_fail_fast_kind("open_failed"),
+    std::test::assert(!wire::is_fail_fast_kind(db::DbErrKind::OpenFailed),
         "a generic connect failure keeps retrying (unchanged baseline behaviour)");
 
     // ================= SSLRequest preamble (TLS negotiation) =================
@@ -266,48 +269,80 @@ fn main() {
     std::test::assert_eq_int(wire::byte_at(ssl, 6), 22, "magic byte 2 = 0x16");
     std::test::assert_eq_int(wire::byte_at(ssl, 7), 47, "magic byte 3 = 0x2F");
 
-    // ================= sslmode validation + TLS policy =================
-    // Caller-facing knob: only these four values are accepted; anything
-    // else must be rejected at open() (config error) rather than silently
-    // treated as a default.
-    std::test::assert(wire::is_valid_sslmode("disable"), "disable is a valid sslmode");
-    std::test::assert(wire::is_valid_sslmode("prefer"), "prefer is a valid sslmode");
-    std::test::assert(wire::is_valid_sslmode("require"), "require is a valid sslmode");
-    std::test::assert(wire::is_valid_sslmode("verify-full"), "verify-full is a valid sslmode");
-    std::test::assert(
-        !wire::is_valid_sslmode("verify-ca"),
-        "verify-ca is NOT supported (unknown -> reject)",
+    // ================= sslmode enum + TLS policy =================
+    // Caller-facing knob: the SslMode enum (wire.hl) — four variants, the
+    // wire spelling kebab-case. An unknown value cannot be built at all:
+    // SslMode::parse refuses it, which is how a caller outside Hale
+    // (a CLI, a config file) gets a config error.
+    std::test::assert_eq_str(
+        wire::SslMode::name(wire::SslMode::Disable),
+        "disable",
+        "SslMode::Disable names disable",
     );
-    std::test::assert(!wire::is_valid_sslmode(""), "empty sslmode is invalid");
-    std::test::assert(
-        !wire::is_valid_sslmode("REQUIRE"),
-        "sslmode is case-sensitive (REQUIRE invalid)",
+    std::test::assert_eq_str(
+        wire::SslMode::name(wire::SslMode::Prefer),
+        "prefer",
+        "SslMode::Prefer names prefer",
     );
+    std::test::assert_eq_str(
+        wire::SslMode::name(wire::SslMode::Require),
+        "require",
+        "SslMode::Require names require",
+    );
+    std::test::assert_eq_str(
+        wire::SslMode::name(wire::SslMode::VerifyFull),
+        "verify-full",
+        "SslMode::VerifyFull names verify-full",
+    );
+    let parsed_vf = wire::SslMode::parse("verify-full") or wire::SslMode::Disable;
+    std::test::assert(parsed_vf == wire::SslMode::VerifyFull,
+        "verify-full parses to VerifyFull");
+    let parsed_pref = wire::SslMode::parse("prefer") or wire::SslMode::Disable;
+    std::test::assert(parsed_pref == wire::SslMode::Prefer, "prefer parses to Prefer");
+    let parsed_vca = wire::SslMode::parse("verify-ca") or wire::SslMode::Prefer;
+    std::test::assert(parsed_vca == wire::SslMode::Prefer,
+        "verify-ca is NOT supported (it fails parse)");
+    let parsed_empty = wire::SslMode::parse("") or wire::SslMode::Prefer;
+    std::test::assert(parsed_empty == wire::SslMode::Prefer,
+        "the empty sslmode fails parse");
+    let parsed_upper = wire::SslMode::parse("REQUIRE") or wire::SslMode::Disable;
+    std::test::assert(parsed_upper == wire::SslMode::Disable,
+        "sslmode is case-sensitive (REQUIRE fails parse)");
 
     // sslmode_wants_tls: send the SSLRequest preamble for everything except
     // disable (disable dials plaintext exactly as pre-TLS pq did).
-    std::test::assert(!wire::sslmode_wants_tls("disable"), "disable -> no SSLRequest");
-    std::test::assert(wire::sslmode_wants_tls("prefer"), "prefer -> send SSLRequest");
-    std::test::assert(wire::sslmode_wants_tls("require"), "require -> send SSLRequest");
-    std::test::assert(wire::sslmode_wants_tls("verify-full"), "verify-full -> send SSLRequest");
+    std::test::assert(!wire::sslmode_wants_tls(wire::SslMode::Disable),
+        "disable -> no SSLRequest");
+    std::test::assert(wire::sslmode_wants_tls(wire::SslMode::Prefer),
+        "prefer -> send SSLRequest");
+    std::test::assert(wire::sslmode_wants_tls(wire::SslMode::Require),
+        "require -> send SSLRequest");
+    std::test::assert(wire::sslmode_wants_tls(wire::SslMode::VerifyFull),
+        "verify-full -> send SSLRequest");
 
     // sslmode_requires_tls: on a server 'N' (TLS refused), require and
     // verify-full MUST fail closed (never downgrade); prefer falls back to
     // plaintext; disable never got here.
     std::test::assert(
-        !wire::sslmode_requires_tls("prefer"),
+        !wire::sslmode_requires_tls(wire::SslMode::Prefer),
         "prefer tolerates a plaintext fallback",
     );
-    std::test::assert(wire::sslmode_requires_tls("require"), "require fails closed on 'N'");
-    std::test::assert(wire::sslmode_requires_tls("verify-full"), "verify-full fails closed on 'N'");
-    std::test::assert(!wire::sslmode_requires_tls("disable"), "disable does not require TLS");
+    std::test::assert(wire::sslmode_requires_tls(wire::SslMode::Require),
+        "require fails closed on 'N'");
+    std::test::assert(wire::sslmode_requires_tls(wire::SslMode::VerifyFull),
+        "verify-full fails closed on 'N'");
+    std::test::assert(!wire::sslmode_requires_tls(wire::SslMode::Disable),
+        "disable does not require TLS");
 
     // sslmode_verify: only verify-full authenticates the peer (hostname +
     // chain against the system trust store); require encrypts without
     // verifying (the whole fleet's posture against RDS).
-    std::test::assert(wire::sslmode_verify("verify-full"), "verify-full -> upgrade(verify=true)");
-    std::test::assert(!wire::sslmode_verify("require"), "require -> upgrade(verify=false)");
-    std::test::assert(!wire::sslmode_verify("prefer"), "prefer -> upgrade(verify=false)");
+    std::test::assert(wire::sslmode_verify(wire::SslMode::VerifyFull),
+        "verify-full -> upgrade(verify=true)");
+    std::test::assert(!wire::sslmode_verify(wire::SslMode::Require),
+        "require -> upgrade(verify=false)");
+    std::test::assert(!wire::sslmode_verify(wire::SslMode::Prefer),
+        "prefer -> upgrade(verify=false)");
 
     // A definitive TLS negotiation failure (server refuses TLS under
     // require/verify-full, handshake failure, or an unexpected reply byte)
@@ -315,9 +350,9 @@ fn main() {
     // cert-verification outcome, and verify-full must fail cleanly/fast, not
     // after an 8x retry storm. A peer-close BEFORE the reply stays "io"
     // (retryable — same cold-dial transient class the retry loop targets).
-    std::test::assert(wire::is_fail_fast_kind("tls"),
+    std::test::assert(wire::is_fail_fast_kind(db::DbErrKind::Tls),
         "a definitive TLS negotiation failure is fail-fast (no retry storm)");
-    std::test::assert(!wire::is_fail_fast_kind("io"),
+    std::test::assert(!wire::is_fail_fast_kind(db::DbErrKind::Io),
         "a peer-close before the SSLRequest reply is retryable (io), unchanged");
 
     // ================= F4: SSLRequest reply classification (truth table) =================
@@ -331,20 +366,20 @@ fn main() {
     // 'S' (83) — TLS offered: upgrade, regardless of sslmode (disable never
     // reaches __negotiate_tls at all, so only prefer/require/verify-full
     // are meaningful inputs here).
-    std::test::assert_eq_str(wire::classify_ssl_reply(83, "prefer"), "upgrade",
+    std::test::assert_eq_str(wire::classify_ssl_reply(83, wire::SslMode::Prefer), "upgrade",
         "'S' under prefer -> upgrade");
-    std::test::assert_eq_str(wire::classify_ssl_reply(83, "require"), "upgrade",
+    std::test::assert_eq_str(wire::classify_ssl_reply(83, wire::SslMode::Require), "upgrade",
         "'S' under require -> upgrade");
-    std::test::assert_eq_str(wire::classify_ssl_reply(83, "verify-full"), "upgrade",
+    std::test::assert_eq_str(wire::classify_ssl_reply(83, wire::SslMode::VerifyFull), "upgrade",
         "'S' under verify-full -> upgrade");
 
     // 'N' (78) — TLS unavailable: prefer falls back to plaintext;
     // require/verify-full refuse to downgrade (fail closed).
-    std::test::assert_eq_str(wire::classify_ssl_reply(78, "prefer"), "plaintext",
+    std::test::assert_eq_str(wire::classify_ssl_reply(78, wire::SslMode::Prefer), "plaintext",
         "'N' under prefer -> plaintext (opportunistic fallback)");
-    std::test::assert_eq_str(wire::classify_ssl_reply(78, "require"), "refuse",
+    std::test::assert_eq_str(wire::classify_ssl_reply(78, wire::SslMode::Require), "refuse",
         "'N' under require -> refuse (never downgrade)");
-    std::test::assert_eq_str(wire::classify_ssl_reply(78, "verify-full"), "refuse",
+    std::test::assert_eq_str(wire::classify_ssl_reply(78, wire::SslMode::VerifyFull), "refuse",
         "'N' under verify-full -> refuse (never downgrade)");
 
     // Any other byte is a protocol violation -- fail closed regardless of
@@ -354,15 +389,19 @@ fn main() {
     // easy to confuse with an ErrorResponse type byte, but SSLRequest's
     // reply is unframed so a literal 'E' byte here is still just junk),
     // and an arbitrary out-of-set value.
-    std::test::assert_eq_str(wire::classify_ssl_reply(0, "prefer"), "protocol_error",
+    std::test::assert_eq_str(wire::classify_ssl_reply(0, wire::SslMode::Prefer), "protocol_error",
         "byte 0 under prefer -> protocol_error");
-    std::test::assert_eq_str(wire::classify_ssl_reply(0, "require"), "protocol_error",
+    std::test::assert_eq_str(wire::classify_ssl_reply(0, wire::SslMode::Require), "protocol_error",
         "byte 0 under require -> protocol_error");
-    std::test::assert_eq_str(wire::classify_ssl_reply(69, "prefer"), "protocol_error",
+    std::test::assert_eq_str(wire::classify_ssl_reply(69, wire::SslMode::Prefer), "protocol_error",
         "byte 69 ('E') under prefer -> protocol_error (not a framed ErrorResponse here)");
-    std::test::assert_eq_str(wire::classify_ssl_reply(69, "verify-full"), "protocol_error",
+    std::test::assert_eq_str(
+        wire::classify_ssl_reply(69, wire::SslMode::VerifyFull),
+        "protocol_error",
         "byte 69 ('E') under verify-full -> protocol_error");
-    std::test::assert_eq_str(wire::classify_ssl_reply(200, "require"), "protocol_error",
+    std::test::assert_eq_str(
+        wire::classify_ssl_reply(200, wire::SslMode::Require),
+        "protocol_error",
         "an arbitrary out-of-set byte -> protocol_error");
 
     // ================= F1: pool TLS homogeneity classification =================
@@ -390,12 +429,12 @@ fn main() {
     // under sslmode=prefer against a non-uniform backend, never the other
     // three modes. Pin that invariant directly against the sslmode policy
     // predicates (wire.hl's own source of truth), not just as a comment.
-    std::test::assert(!wire::sslmode_requires_tls("disable"),
+    std::test::assert(!wire::sslmode_requires_tls(wire::SslMode::Disable),
         "disable never fails closed on 'N' -- but disable also never calls "
             + "__negotiate_tls at all (sslmode_wants_tls is false), so every conn "
             + "in a disable pool settles tls=false uniformly");
-    std::test::assert(wire::sslmode_requires_tls("require")
-            && wire::sslmode_requires_tls("verify-full"),
+    std::test::assert(wire::sslmode_requires_tls(wire::SslMode::Require)
+            && wire::sslmode_requires_tls(wire::SslMode::VerifyFull),
         "require/verify-full both fail closed on 'N' -- a successful open() under "
             + "either mode can therefore only ever have settled tls=true, uniformly");
 
@@ -404,53 +443,62 @@ fn main() {
         "pool_tls_mismatch_detail names the offending connection index");
 
     // ---- channel_binding (SCRAM-SHA-256-PLUS) ----
-    std::test::assert(
-        wire::is_valid_channel_binding("disable") && wire::is_valid_channel_binding("prefer")
-            && wire::is_valid_channel_binding("require"), "three channel_binding values");
-    std::test::assert(!wire::is_valid_channel_binding("allow"), "and no other");
+    // the ChannelBinding enum (wire.hl): three variants, the wire spelling
+    // snake-case; an unknown value cannot be built (parse refuses it).
+    std::test::assert_eq_str(wire::ChannelBinding::name(wire::ChannelBinding::Disable),
+        "disable", "ChannelBinding::Disable names disable");
+    std::test::assert_eq_str(wire::ChannelBinding::name(wire::ChannelBinding::Prefer),
+        "prefer", "ChannelBinding::Prefer names prefer");
+    std::test::assert_eq_str(wire::ChannelBinding::name(wire::ChannelBinding::Require),
+        "require", "ChannelBinding::Require names require");
+    let cb_parsed = wire::ChannelBinding::parse("require") or wire::ChannelBinding::Disable;
+    std::test::assert(cb_parsed == wire::ChannelBinding::Require, "require parses");
+    let cb_parsed_allow = wire::ChannelBinding::parse("allow") or wire::ChannelBinding::Prefer;
+    std::test::assert(cb_parsed_allow == wire::ChannelBinding::Prefer,
+        "and no other: 'allow' fails parse");
     // scram_binding(mode, tls, offers_plus, have_hash)
     std::test::assert_eq_str(
-        wire::scram_binding("disable", true, true, true),
+        wire::scram_binding(wire::ChannelBinding::Disable, true, true, true),
         "n",
         "disable never binds",
     );
     std::test::assert_eq_str(
-        wire::scram_binding("prefer", false, true, true),
+        wire::scram_binding(wire::ChannelBinding::Prefer, false, true, true),
         "n",
         "prefer without TLS: plain",
     );
     std::test::assert_eq_str(
-        wire::scram_binding("prefer", true, true, true),
+        wire::scram_binding(wire::ChannelBinding::Prefer, true, true, true),
         "plus",
         "prefer over TLS, offered: -PLUS",
     );
     std::test::assert_eq_str(
-        wire::scram_binding("prefer", true, false, true),
+        wire::scram_binding(wire::ChannelBinding::Prefer, true, false, true),
         "y",
         "prefer over TLS, not offered: y,,",
     );
     std::test::assert_eq_str(
-        wire::scram_binding("prefer", true, true, false),
+        wire::scram_binding(wire::ChannelBinding::Prefer, true, true, false),
         "n",
         "prefer with no certificate hash: plain",
     );
     std::test::assert_eq_str(
-        wire::scram_binding("require", true, true, true),
+        wire::scram_binding(wire::ChannelBinding::Require, true, true, true),
         "plus",
         "require, met",
     );
     std::test::assert_eq_str(
-        wire::scram_binding("require", false, true, true),
+        wire::scram_binding(wire::ChannelBinding::Require, false, true, true),
         "refuse",
         "require without TLS: refused",
     );
     std::test::assert_eq_str(
-        wire::scram_binding("require", true, false, true),
+        wire::scram_binding(wire::ChannelBinding::Require, true, false, true),
         "refuse",
         "require, not offered: refused",
     );
     std::test::assert_eq_str(
-        wire::scram_binding("require", true, true, false),
+        wire::scram_binding(wire::ChannelBinding::Require, true, true, false),
         "refuse",
         "require, no hash: refused",
     );

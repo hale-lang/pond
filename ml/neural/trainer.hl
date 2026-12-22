@@ -7,7 +7,7 @@
 // **CONTRACTS.md deviation log** (see FRICTION.log):
 //
 //   1. CONTRACTS.md declares
-//        params { model: Model; lr: Float = 0.01; batch_size: Int = 32; }
+//        params { model: Model; lr: Float = 0.01; batch_size: BatchSize = 32; }
 //      Locus refs can't sit in another locus's params at v1
 //      (spec/semantics.md § Slot restrictions — same restriction
 //      noted in pond/jobs/pool.hl and pond/router/types.hl).
@@ -42,12 +42,24 @@ import "../../math/matrix" as mat;
 // `downstream-consumer/topics.hl` convention. The explicit
 // `subject` gives cross-seed subscribers a stable wire name to
 // bind to.
+/// Bus topic publishing one TrainStep per training epoch (subject
+/// "nn.TrainStep"); payload type TrainStep lives in metrics.hl.
 topic TrainStepEvent { payload: TrainStep; subject: "nn.TrainStep"; }
 
+/// Mini-batch size bound for `Trainer.batch_size`: 1..=10000 (0 would
+/// mean "no samples per step").
+type BatchSize = Int { range: 1..=10000; };
+
+/// Service locus driving training epochs over a (xs, ys) dataset by
+/// calling Model.train_step per sample and publishing a TrainStep on the
+/// bus once per epoch. `batch_size` is recorded (a bounded `BatchSize`)
+/// but per-sample SGD is used at v1.
 locus Trainer {
     params {
+        /// Learning rate passed to each `Model.train_step` call.
         lr: Float = 0.01;
-        batch_size: Int = 32;
+        /// Mini-batch size, bounded 1..=10000 (recorded; v1 uses per-sample SGD).
+        batch_size: BatchSize = 32;
     }
     bus {
         // Publish by topic ident; the topic decl above carries the
@@ -57,33 +69,28 @@ locus Trainer {
         publish TrainStepEvent;
     }
 
-    // Train `model` on the (xs, ys) sample pair for `epochs`
-    // epochs. `xs` and `ys` are rectangular: each row is one
-    // sample. The model's first-layer input_dim must match
-    // xs.cols and the last-layer output_dim must match ys.cols.
-    //
-    // Publishes one TrainStep per epoch with the epoch's mean
-    // loss. Returns Unit; a shape mismatch (here or surfaced from
-    // `model.train_step`) routes through `fail`/`or raise` on the
-    // value channel.
+    /// Train `model` on the (xs, ys) sample pair for `epochs` epochs
+    /// (each row one sample; dims must match the first/last layer) and
+    /// publish one TrainStep per epoch with the epoch's mean loss.
+    /// Fails with NnError { kind: NnErrKind::ShapeMismatch } on bad shapes.
     fn fit(model: Model, xs: mat::Matrix, ys: mat::Matrix, epochs: Int)
         -> () fallible(NnError)
     {
         if epochs <= 0 {
             fail NnError {
-                kind: "shape_mismatch",
+                kind: NnErrKind::ShapeMismatch,
                 detail: "epochs must be > 0",
             };
         }
         if xs.rows != ys.rows {
             fail NnError {
-                kind: "shape_mismatch",
+                kind: NnErrKind::ShapeMismatch,
                 detail: "xs and ys have different row counts",
             };
         }
         if xs.rows == 0 {
             fail NnError {
-                kind: "shape_mismatch",
+                kind: NnErrKind::ShapeMismatch,
                 detail: "empty training set",
             };
         }

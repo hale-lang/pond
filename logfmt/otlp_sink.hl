@@ -2,17 +2,14 @@
 //
 // Service locus (catalog pattern 3): subscribes to "log.**", batches
 // events, and POSTs each batch to an OTLP/HTTP endpoint as
-// `application/json` via pond/http/client. Same `write/line/newline`
-// surface as FileSink so the locus structurally satisfies
-// `std::text::Sink` — drop-in alternative for any sink position.
+// `application/json` via the stdlib client (`std::http::post`).
+// Its `write/line/newline` surface structurally satisfies
+// `std::text::Sink` — it slots into any sink position.
 //
-// Transport status — LIVE since 2026-06-12; on the STDLIB client
-// (`std::http::post`) since 2026-08-04. The old `pond/http/client`
-// transport was promoted upstream in hale v0.11.4, so the vendored
-// copy is no longer needed here: OtlpSink has no cross-lib imports
-// and a consumer vendors `pond/logfmt` alone. See FRICTION.log
-// `otlp-transport-stubbed` (closed) and the 2026-08-04 transport
-// note.
+// Transport status — LIVE on the STDLIB client (`std::http::post`).
+// OtlpSink has no cross-lib imports, so a consumer vendors
+// `pond/logfmt` alone. See FRICTION.log `otlp-transport-stubbed`
+// (closed).
 //
 // What's wired:
 //   - bus subscription on "log.**"
@@ -54,11 +51,21 @@
 //   4 DEBUG → 5
 //   5 TRACE → 1
 
+/// Events per OTLP batch: 1 (flush on every event) to 10000. Reaching it
+/// flushes the pending buffer immediately.
+type BatchSize = Int { range: 1..=10000; };
+
+/// OTLP/HTTP log sink: subscribes to "log.**", batches events, and
+/// POSTs each batch as OTLP/JSON to `endpoint`; also wears the
+/// `std::text::Sink` shape (write/line/newline).
 locus OtlpSink {
     params {
+        /// OTLP/HTTP collector URL ("": POST goes nowhere useful).
         endpoint: String = "";
+        /// `service.name` resource attribute on every batch.
         service_name: String = "hale-app";
-        batch_size: Int = 32;
+        /// Events per batch (1..=10000); reaching it flushes immediately.
+        batch_size: BatchSize = 32;
 
         // Internal batch buffer — newline-separated "level\tpath\tmsg"
         // rows. Cleared after each flush attempt.
@@ -71,7 +78,7 @@ locus OtlpSink {
 
         // Last-error scratch — captures the most recent flush's
         // transport failure ("" = last flush succeeded). Same
-        // shape as logfmt::FileSink and pond/http/client::Client.
+        // shape as the stdlib http client's last_error_* triple.
         last_kind: String = "";
         last_status: Int = 0;
         last_detail: String = "";
@@ -87,26 +94,31 @@ locus OtlpSink {
     // INFO severity (level=1). `write` / `line` differ only in
     // semantic intent (consistent with stdlib StdoutSink).
 
+    /// Sink-shape text write: enqueue `s` as an INFO-severity record.
     fn write(s: String) {
         self.__enqueue(1, "logfmt.text", s);
     }
 
+    /// Sink-shape line write: enqueue `s` as an INFO-severity record.
     fn line(s: String) {
         self.__enqueue(1, "logfmt.text", s);
     }
 
+    /// Sink-shape blank line: enqueue an empty INFO-severity record.
     fn newline() {
         self.__enqueue(1, "logfmt.text", "");
     }
 
     // ----- Log-event subscriber -----
 
+    /// Bus subscriber for "log.**": enqueue the event for the next batch.
     fn on_event(e: std::log::LogEvent) {
         self.__enqueue(e.level, e.path, e.msg);
     }
 
     // ----- Explicit flush -----
 
+    /// POST any pending batch now (a no-op when nothing is pending).
     fn flush() {
         if self.pending_count == 0 {
             return;
@@ -116,16 +128,19 @@ locus OtlpSink {
 
     // ----- Accessors -----
 
+    /// Kind of the last flush failure ("" when the last flush succeeded).
     fn last_error_kind() -> String { return self.last_kind; }
+    /// HTTP status of the last failed flush (0 when none).
     fn last_error_status() -> Int { return self.last_status; }
+    /// Detail text of the last failed flush ("" when none).
     fn last_error_detail() -> String { return self.last_detail; }
+    /// Number of events buffered for the next flush.
     fn pending_event_count() -> Int { return self.pending_count; }
+    /// Cumulative count of batches POSTed so far.
     fn batches_count() -> Int { return self.batches_assembled; }
 
-    // Render the current pending batch as the OTLP/JSON payload
-    // that the next flush will POST. Useful for inspection / tests
-    // and for callers that want to ship a copy through their own
-    // transport.
+    /// Render the current pending batch as the OTLP/JSON payload the
+    /// next flush will POST (for inspection, tests, or a custom transport).
     fn pending_payload() -> String {
         return self.__render_payload();
     }
@@ -186,8 +201,8 @@ locus OtlpSink {
     // Error-capture arm for the `or self.__handle_http(err)`
     // disposition above. Records the transport failure into the
     // last_* triple and returns a status-0 sentinel Response so
-    // __post_batch keeps control (same shape FileSink.__handle_io
-    // uses for IoError).
+    // __post_batch keeps control (value-channel failure capture
+    // on a non-fallible interface method).
     fn __handle_http(e: std::http::HttpError) -> std::http::ClientResponse {
         self.last_kind = e.kind;
         self.last_status = e.status;

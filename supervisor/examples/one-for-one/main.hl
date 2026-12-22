@@ -73,15 +73,15 @@ locus SupervisedApp {
         // method call originates from SupervisedApp's frame.
 
         let s = sup::Supervisor {
-            strategy: sup::SupStrategy { kind: "one_for_one" },
+            strategy: sup::SupStrategy::OneForOne,
         };
 
         // Register the per-child restart policies before
         // spawning the workers, so on_failure's lookup hits.
-        // Both are "permanent" — restart on every failure
+        // Both are Permanent — restart on every failure
         // (subject to the strategy and the intensity gate).
-        s.add_child(sup::ChildSpec { name: "good", policy: "permanent" }, "good");
-        s.add_child(sup::ChildSpec { name: "bad", policy: "permanent" }, "bad");
+        s.add_child(sup::ChildSpec { name: "good", policy: sup::RestartPolicy::Permanent }, "good");
+        s.add_child(sup::ChildSpec { name: "bad", policy: sup::RestartPolicy::Permanent }, "bad");
 
         // Spawn the good worker — fail_on_birth=false, lives.
         s.spawn_worker("good", "echo", "hello", false);

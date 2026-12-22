@@ -44,29 +44,24 @@
 // queue drained). A pool with both at defaults (0 / false) polls
 // forever — fine for a daemon, wrong for a batch demo.
 
+/// Cooperative job pool: owns the queue ref and the handler, spawns
+/// `workers` Worker children in birth() to run the job loop.
 locus Pool {
     params {
-        // The queue the workers consume. Caller-owned locus ref —
-        // construct the Queue (over its own sqlite::Db), then
-        // inject it here.
+        /// The queue the workers consume (caller-owned locus ref).
         queue: Queue;
 
-        // Worker fan-out count. `workers = 0` is degenerate but
-        // legal — birth() just doesn't spawn anything.
-        workers: Int = 4;
+        /// Worker fan-out count, 1..=256 (WorkerCount).
+        workers: WorkerCount = 4;
 
-        // The job handler — any locus satisfying JobHandler
-        // (interfaces.hl). Copied into each Worker.
+        /// The job handler — any locus satisfying JobHandler.
         handler: JobHandler;
 
-        // Per-worker invocation cap. > 0 → each worker exits after
-        // that many handler invocations; 0 → no cap.
+        /// Per-worker invocation cap; 0 means no cap.
         max_jobs_per_worker: Int = 0;
 
-        // When true, a worker exits as soon as dequeue reports
-        // "empty" (queue drained). The batch-shape exit used by
-        // examples/email-worker; daemons leave it false and keep
-        // polling.
+        /// When true, a worker exits as soon as dequeue reports
+        /// "empty" (queue drained).
         exit_on_empty: Bool = false;
     }
 
@@ -81,7 +76,7 @@ locus Pool {
     // run() returns).
     birth() {
         let mut i = 0;
-        while i < self.workers {
+        while i < Int(self.workers) {
             Worker {
                 worker_id: i,
                 queue: self.queue,
@@ -96,6 +91,8 @@ locus Pool {
     // run_job — invoke the injected handler. Exists because an
     // interface value can't be copied into a Worker param (see
     // header); workers call back through their pool ref.
+    /// Invoke the injected handler for `j` (workers call back through
+    /// their pool ref).
     fn run_job(j: Job) -> JobResult {
         return self.handler.invoke(j);
     }
@@ -119,26 +116,30 @@ locus Pool {
     }
 }
 
+/// Worker fan-out count (`Pool.workers`): 1..=256 — a pool runs at least
+/// one worker and is capped so the fan-out stays bounded.
+type WorkerCount = Int { range: 1..=256; };
+
 // Worker — one child executing the dequeue → invoke → ack/fail
 // loop against the shared Queue.
+/// One child running the dequeue → invoke → ack/fail loop against the
+/// shared Queue, dispatched through its Pool back-ref.
 locus Worker {
     params {
-        // Stable per-worker identifier for log lines.
+        /// Stable per-worker identifier for log lines.
         worker_id: Int = 0;
 
-        // Shared queue ref (copied in from Pool.params).
+        /// Shared queue ref (copied in from Pool.params).
         queue: Queue;
 
-        // Bounded run loop: > 0 → exit after that many handler
-        // invocations; 0 → unbounded (until exit_on_empty or
-        // Pool's dissolve).
+        /// Bounded run loop: > 0 exits after that many handler
+        /// invocations; 0 runs until exit_on_empty or Pool's dissolve.
         max_jobs: Int = 0;
 
-        // Exit when the queue reports empty (see Pool docs).
+        /// Exit when the queue reports empty (see Pool docs).
         exit_on_empty: Bool = false;
 
-        // Back-ref to the spawning Pool — the handler dispatch
-        // path (see Pool.run_job).
+        /// Back-ref to the spawning Pool — the handler dispatch path.
         pool: Pool;
 
         // --- private accounting ---
@@ -167,7 +168,7 @@ locus Worker {
                     if r.ok {
                         self.queue.ack(j.id) or self.__note(err);
                     } else {
-                        let retry = j.attempt + 1 < j.max_attempts;
+                        let retry = j.attempt + 1 < Int(j.max_attempts);
                         self.queue.fail(j.id, retry) or self.__note(err);
                     }
                     self.jobs_done = self.jobs_done + 1;
@@ -187,11 +188,11 @@ locus Worker {
     // @unbounded: one error payload per failed dequeue, reclaimed with the handler frame.
     @unbounded
     fn __on_dequeue_err(e: JobError) -> Job {
-        if e.kind == "empty" {
+        if e.kind == JobErrKind::Empty {
             self.saw_empty = true;
         } else {
             println("[jobs::Worker ", to_string(self.worker_id),
-                "] dequeue error: ", e.kind, " — ", e.detail);
+                "] dequeue error: ", JobErrKind::name(e.kind), " — ", e.detail);
         }
         return Job { };
     }
@@ -201,6 +202,6 @@ locus Worker {
     // no automatic reclaim).
     fn __note(e: JobError) {
         println("[jobs::Worker ", to_string(self.worker_id),
-            "] ack/fail error: ", e.kind, " — ", e.detail);
+            "] ack/fail error: ", JobErrKind::name(e.kind), " — ", e.detail);
     }
 }

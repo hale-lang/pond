@@ -133,6 +133,7 @@ fn nth_line(csv: String, i: Int) -> String {
 // Fallback handler for the fallible `search` — report which kind
 // triggered. Exercised by the deliberate dim-mismatch query.
 fn report_dim_mismatch(e: emb::EmbError) -> emb::Rows {
-    println("ok   search rejected dim mismatch (kind=", e.kind, ")");
+    println("ok   search rejected dim mismatch (kind=",
+        emb::EmbErrKind::name(e.kind), ")");
     return emb::Rows { csv: "" };
 }

@@ -3,8 +3,8 @@
 // CONTRACTS.md § pond/agent/sandbox/ declares:
 //
 //   locus Sandbox {
-//       params { runtime: String = "python3"; timeout_ms: Int = 30000;
-//                memory_limit_mb: Int = 512; }
+//       params { runtime: String = "python3"; timeout: Duration = 30s;
+//                memory_limit: ByteCount = 512MiB; }
 //       fn run_code(code: String) -> SandboxResult fallible(SandboxError);
 //       fn run_file(path: String) -> SandboxResult fallible(SandboxError);
 //   }
@@ -22,9 +22,9 @@
 // we use `std::io::fs::mktemp` (C9) to land a scratch file
 // under `/tmp/`, write the snippet via `std::io::fs::write_file`,
 // invoke `run_file`, and clean up via `std::io::fs::unlink`
-// on a best-effort basis. `memory_limit_mb` is a documented
+// on a best-effort basis. `memory_limit` is a documented
 // no-op (no rlimit hook on the upstream surface yet);
-// `timeout_ms` likewise isn't enforced because
+// `timeout` likewise isn't enforced because
 // std::process::run has no wall-clock cutoff — see
 // FRICTION.log.
 
@@ -41,16 +41,27 @@ import "../../subprocess" as sub;
 // `runtime` is the interpreter / runtime binary (e.g. "python3",
 // "node", "ruby"). It must resolve via the inherited PATH; an
 // absolute path is recommended in production.
-// `timeout_ms` is RESERVED — no upstream wall-clock cutoff yet,
+// `timeout` is RESERVED — no upstream wall-clock cutoff yet,
 // so the field is plumbed for forward compat but currently a
 // no-op (FRICTION.log).
-// `memory_limit_mb` is RESERVED — no rlimit hook on the upstream
+// `memory_limit` is RESERVED — no rlimit hook on the upstream
 // surface yet, so it's a documented no-op at v1.
+/// Service locus (pattern 3) running untrusted code under an
+/// interpreter: `run_code` writes the snippet to a temp file and
+/// invokes `runtime` on it, `run_file` runs an existing file. Per-run
+/// state lives on the SandboxResult return value, not on self.
+///
+/// `runtime` is the interpreter / runtime binary (e.g. "python3",
+/// "node", "ruby") resolved via PATH. `timeout` and
+/// `memory_limit` are RESERVED no-ops at v1 (FRICTION.log).
 locus Sandbox {
     params {
+        /// Interpreter / runtime binary run on the code file (e.g. "python3").
         runtime: String = "python3";
-        timeout_ms: Int = 30000;
-        memory_limit_mb: Int = 512;
+        /// Reserved wall-clock limit (native Duration; no upstream cutoff yet; no-op).
+        timeout: Duration = 30s;
+        /// Reserved memory limit (ByteCount: 512MiB default; no rlimit hook yet; no-op).
+        memory_limit: ByteCount = 512MiB;
     }
 
     birth() {
@@ -59,18 +70,20 @@ locus Sandbox {
         // Placeholder so the body isn't empty (empty lifecycle
         // bodies parse-fail per spec/styleguide.md § Current
         // language gaps).
-        let _ = self.timeout_ms;
+        let _ = self.timeout;
     }
 
     dissolve() {
         // No resources to release — child processes are owned
         // by the per-call sub::spawn invocation which already
         // reaps before returning.
-        let _ = self.timeout_ms;
+        let _ = self.timeout;
     }
 
-    // run_code — write `code` to a temp file, invoke the runtime
-    // on it, capture stdout/stderr.
+    /// Write `code` to a temp file, invoke the runtime on it, capture
+    /// stdout/stderr, and unlink the temp file (best effort). Fails with
+    /// SandboxError { kind: SandboxErrKind::Io } on temp-file trouble, or
+    /// a mapped subprocess failure.
     fn run_code(code: String) -> SandboxResult fallible(SandboxError) {
         let path = std::io::fs::mktemp("/tmp/hale_sb_", ".script")
         or self.raise_io(err);
@@ -83,8 +96,8 @@ locus Sandbox {
         return r;
     }
 
-    // run_file — invoke the runtime on an existing file at
-    // `path`, capture stdout/stderr.
+    /// Invoke the runtime on an existing file at `path`, capture
+    /// stdout/stderr. Fails with SandboxError mapped from SpawnError.
     fn run_file(path: String) -> SandboxResult fallible(SandboxError) {
         let out = sub::run_cmd(self.runtime, path)
         or self.raise_spawn(err);
@@ -95,34 +108,28 @@ locus Sandbox {
         };
     }
 
-    // raise_io — error-check fn for std::io::fs::mktemp; re-fails
-    // as SandboxError with kind="io". The String return type is
-    // never produced (the body always diverges via `fail`); it
-    // matches the success type of mktemp so the typechecker
-    // accepts `or self.raise_io(err)` (the handler's own failure
-    // propagates implicitly since hale 400ac68).
+    /// Error-check fn for std::io::fs::mktemp; re-fails as SandboxError
+    /// { kind: SandboxErrKind::Io }. Diverges (never returns its String type).
     fn raise_io(e: IoError) -> String fallible(SandboxError) {
         fail SandboxError {
-            kind: "io",
+            kind: SandboxErrKind::Io,
             detail: e.kind + ": " + e.path,
         };
     }
 
-    // raise_io_after_cleanup — error-check fn for write_file; unlinks
-    // the (possibly empty) temp file before re-failing so we don't
-    // leak it. The Int return type is never produced.
+    /// Error-check fn for write_file; unlinks the temp file at `path`
+    /// before re-failing with SandboxError { kind: SandboxErrKind::Io }.
+    /// Diverges.
     fn raise_io_after_cleanup(e: IoError, path: String) -> Int fallible(SandboxError) {
         std::io::fs::unlink(path) or discard;
         fail SandboxError {
-            kind: "io",
+            kind: SandboxErrKind::Io,
             detail: e.kind + ": " + e.path,
         };
     }
 
-    // raise_after_cleanup — error-check fn for the nested run_file
-    // call; unlinks the temp file before re-raising the inner
-    // SandboxError (so the caller sees the original kind/detail,
-    // not an "io" wrapper).
+    /// Error-check fn for the nested run_file call; unlinks the temp
+    /// file at `path` before re-raising the inner SandboxError.
     fn raise_after_cleanup(e: SandboxError, path: String) -> SandboxResult fallible(SandboxError) {
         std::io::fs::unlink(path) or discard;
         fail SandboxError {
@@ -131,9 +138,8 @@ locus Sandbox {
         };
     }
 
-    // raise_spawn — error-check fn for sub::run_cmd. Translates a
-    // subprocess SpawnError into a SandboxError via map_kind and
-    // re-fails. The sub::Output return type is never produced.
+    /// Error-check fn for sub::run_cmd: translates SpawnError via
+    /// map_kind and re-fails with SandboxError. Diverges.
     fn raise_spawn(e: sub::SpawnError) -> sub::Output fallible(SandboxError) {
         fail SandboxError {
             kind: map_kind(e.kind),
@@ -142,26 +148,13 @@ locus Sandbox {
     }
 }
 
-// map_kind — translate a subprocess SpawnError kind tag into a
-// SandboxError kind tag. Free fn (pattern 6) used by the
-// run_file body to keep the inner / outer error vocabularies
-// in sync.
-//
-// duplicate-suspected: every pond lib that wraps another pond
-// lib's fallible surface needs the same "translate inner kind
-// to outer kind" mapping table. Worth a helper or doc anchor
-// once two more wrappers land.
-fn map_kind(inner: String) -> String {
-    if inner == "timeout" {
-        return "timeout";
+/// Translate a subprocess SpawnErrKind into a SandboxErrKind for the
+/// run_file body (Timeout / Io pass through; everything else collapses
+/// to SpawnFailed).
+fn map_kind(inner: sub::SpawnErrKind) -> SandboxErrKind {
+    match inner {
+        sub::SpawnErrKind::Timeout -> SandboxErrKind::Timeout,
+        sub::SpawnErrKind::Io -> SandboxErrKind::Io,
+        _ -> SandboxErrKind::SpawnFailed,
     }
-    if inner == "io" {
-        return "io";
-    }
-    if inner == "unsupported" {
-        return "spawn_failed";
-    }
-    // "spawn_failed", "killed", and anything else collapse to
-    // the catch-all bucket.
-    return "spawn_failed";
 }

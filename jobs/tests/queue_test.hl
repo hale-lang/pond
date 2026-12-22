@@ -3,11 +3,11 @@
 //
 //   - enqueue returns a row id >= 1
 //   - dequeue claims that job (id / kind / payload / attempts match)
-//   - ack flips it to done; the queue is then empty (kind "empty")
+//   - ack flips it to done; the queue is then empty (kind Empty)
 //   - fail(retry=true) re-readies it with attempt+1
 //   - fail(retry=false) dead-letters it (state 'failed', not
 //     dequeuable)
-//   - ack of a non-in-flight id -> kind "not_found"
+//   - ack of a non-in-flight id -> kind NotFound
 //
 // Per the no-transitive-deps rule (and [ffi] auto-pickup scanning
 // DIRECT imports only) this test imports pond/sqlite itself.
@@ -22,21 +22,21 @@ import "../../sqlite" as sqlite;
 // Rec — records the last JobError kind seen by a handler (the
 // silent counterpart of email-worker's `note`).
 locus Rec {
-    params { kind: String = ""; }
-    fn on_int(e: jobs::JobError) -> Int {
+    params { kind: jobs::JobErrKind = jobs::JobErrKind::None; }
+    fn on_int(e: jobs::JobError) -> jobs::JobId {
         self.kind = e.kind;
-        return -1;
+        return jobs::JobId(0 - 1);
     }
     fn on_job(e: jobs::JobError) -> jobs::Job {
         self.kind = e.kind;
-        return jobs::Job { id: -1 };
+        return jobs::Job { id: jobs::JobId(0 - 1) };
     }
     fn on_unit(e: jobs::JobError) {
         self.kind = e.kind;
     }
-    fn take() -> String {
+    fn take() -> jobs::JobErrKind {
         let k = self.kind;
-        self.kind = "";
+        self.kind = jobs::JobErrKind::None;
         return k;
     }
 }
@@ -52,53 +52,69 @@ fn main() {
 
     // ---- enqueue -> dequeue round trip ----
     let id1 = q.enqueue("send_email", "to=a@example.com", 3) or rec.on_int(err);
-    std::test::assert_eq_str(rec.take(), "", "enqueue succeeds");
-    std::test::assert(id1 >= 1, "enqueue returns id >= 1");
+    std::test::assert(rec.take() == jobs::JobErrKind::None, "enqueue succeeds");
+    std::test::assert(Int(id1) >= 1, "enqueue returns id >= 1");
 
     let j1 = q.dequeue() or rec.on_job(err);
-    std::test::assert_eq_str(rec.take(), "", "dequeue succeeds");
-    std::test::assert_eq_int(j1.id, id1, "dequeued id matches enqueue");
+    std::test::assert(rec.take() == jobs::JobErrKind::None, "dequeue succeeds");
+    std::test::assert_eq_int(Int(j1.id), Int(id1),
+        "dequeued id matches enqueue");
     std::test::assert_eq_str(j1.kind, "send_email", "kind round-trips");
     std::test::assert_eq_str(j1.payload, "to=a@example.com", "payload round-trips");
     std::test::assert_eq_int(j1.attempt, 0, "fresh job is attempt 0");
-    std::test::assert_eq_int(j1.max_attempts, 3, "max_attempts round-trips");
+    std::test::assert_eq_int(Int(j1.max_attempts), 3,
+        "max_attempts round-trips");
 
     // ---- ack flips in_flight -> done; queue drains ----
     q.ack(j1.id) or rec.on_unit(err);
-    std::test::assert_eq_str(rec.take(), "", "ack succeeds");
+    std::test::assert(rec.take() == jobs::JobErrKind::None, "ack succeeds");
     let j2 = q.dequeue() or rec.on_job(err);
-    std::test::assert_eq_str(rec.take(), "empty", "acked queue dequeues empty");
-    std::test::assert_eq_int(j2.id, -1, "empty dequeue substitutes sentinel");
+    std::test::assert(rec.take() == jobs::JobErrKind::Empty,
+        "acked queue dequeues empty");
+    std::test::assert_eq_int(Int(j2.id), -1,
+        "empty dequeue substitutes sentinel");
     let done = conn.query_one(
-        "SELECT state FROM pond_jobs WHERE id = " + to_string(id1)
+        "SELECT state FROM pond_jobs WHERE id = " + to_string(Int(id1))
     ) or sqlite::Row { data: "ERR" };
     std::test::assert_eq_str(done.data, "done", "acked row is state done");
 
     // ---- fail(retry=true): back to ready with attempt+1 ----
     let id2 = q.enqueue("send_fax", "to=nobody", 2) or rec.on_int(err);
-    std::test::assert(id2 > id1, "ids ascend");
+    std::test::assert(Int(id2) > Int(id1), "ids ascend");
     let j3 = q.dequeue() or rec.on_job(err);
-    std::test::assert_eq_int(j3.id, id2, "claimed the new job");
+    std::test::assert_eq_int(Int(j3.id), Int(id2), "claimed the new job");
     q.fail(j3.id, true) or rec.on_unit(err);
-    std::test::assert_eq_str(rec.take(), "", "fail(retry) succeeds");
+    std::test::assert(rec.take() == jobs::JobErrKind::None,
+        "fail(retry) succeeds");
     let j4 = q.dequeue() or rec.on_job(err);
-    std::test::assert_eq_int(j4.id, id2, "retried job is dequeuable again");
+    std::test::assert_eq_int(Int(j4.id), Int(id2),
+        "retried job is dequeuable again");
     std::test::assert_eq_int(j4.attempt, 1, "retry incremented attempt");
 
     // ---- fail(retry=false): dead-letter ----
     q.fail(j4.id, false) or rec.on_unit(err);
-    std::test::assert_eq_str(rec.take(), "", "fail(dead-letter) succeeds");
+    std::test::assert(rec.take() == jobs::JobErrKind::None,
+        "fail(dead-letter) succeeds");
     let j5 = q.dequeue() or rec.on_job(err);
-    std::test::assert_eq_str(rec.take(), "empty", "dead-lettered job not dequeuable");
-    std::test::assert_eq_int(j5.id, -1, "dead-letter dequeue substitutes sentinel");
+    std::test::assert(rec.take() == jobs::JobErrKind::Empty,
+        "dead-lettered job not dequeuable");
+    std::test::assert_eq_int(Int(j5.id), -1,
+        "dead-letter dequeue substitutes sentinel");
     let dead = conn.query_one(
-        "SELECT state, attempt FROM pond_jobs WHERE id = " + to_string(id2)
+        "SELECT state, attempt FROM pond_jobs WHERE id = " + to_string(Int(id2))
     ) or sqlite::Row { data: "ERR" };
-    std::test::assert_eq_str(dead.data, "failed\t1", "dead-letter row keeps attempt count");
+    std::test::assert_eq_str(dead.data, "failed\t1",
+        "dead-letter row keeps attempt count");
 
-    // ---- ack/fail on a non-in-flight id -> not_found ----
-    q.ack(99999) or rec.on_unit(err);
-    std::test::assert_eq_str(rec.take(), "not_found", "ack of unknown id fails not_found");
+    // ---- ack/fail on a non-in-flight id -> NotFound ----
+    q.ack(jobs::JobId(99999)) or rec.on_unit(err);
+    std::test::assert(rec.take() == jobs::JobErrKind::NotFound,
+        "ack of unknown id fails NotFound");
     q.fail(id1, true) or rec.on_unit(err);
-    std::test::assert_eq_str(rec.take(), "not_found", "fail of a done row fails not_found");
+    std::test::assert(rec.take() == jobs::JobErrKind::NotFound,
+        "fail of a done row fails NotFound");
+
+    // ---- the wire spelling of the kind enum is snake_case ----
+    std::test::assert_eq_str(jobs::JobErrKind::name(jobs::JobErrKind::NotFound),
+        "not_found", "JobErrKind wire spelling is snake_case");
 }

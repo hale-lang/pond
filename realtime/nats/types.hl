@@ -1,28 +1,81 @@
 // pond/realtime/nats — shape types.
+//
+// Strong-typing pass (hale 0.55.1): every closed set on this surface is
+// a `@wire_case(snake)` enum (FrameOp, NatsErrKind, Retention, Storage,
+// Discard, DeliverPolicy, PulledKind), byte counts are `ByteCount`
+// quantities (`unit B/KiB/MiB` in proto.hl), the dial port is a bounded
+// `Port` Int range, and timestamps are `std::time::Time` while waits
+// are native `Duration`.
 
-/// A NATS failure, on the value channel. `kind` is stable:
-/// "url", "connect", "handshake", "closed", "io", "timeout",
-/// "server" (a `-ERR` from the server), "protocol" (bytes that
-/// do not frame), "jetstream" (an API error reply), "no_messages",
-/// "no_responders", "header" (a header `with_header` cannot write).
-/// `code`: for "jetstream", the API's `err_code` when the server gave
-/// one (10077: a subject at its `max_msgs_per_subject` refused the
-/// publish; 10059: no such stream; 10014: no such consumer), else 0.
+/// A protocol frame opcode (`NatsFrame.op`): only the fields an op
+/// defines are current on the frame. Wire spelling is snake_case
+/// (`FrameOp::parse(s)` / `FrameOp::name(v)`), so an unknown op cannot
+/// be constructed.
+@wire_case(snake)
+/// Frame opcode a NATS server sends: None | Msg | Hmsg | Info | Ping |
+/// Pong | Ok | Err.
+type FrameOp = enum { None, Msg, Hmsg, Info, Ping, Pong, Ok, Err };
+
+/// Which failure a `NatsError` describes. Wire spelling is snake_case
+/// (`NatsErrKind::parse(s)` / `NatsErrKind::name(v)`), so a caller
+/// branches on the enum and never parses a detail string. `code`: for
+/// `Jetstream`, the API's `err_code` when the server gave one (10077: a
+/// subject at its `max_msgs_per_subject` refused the publish; 10059: no
+/// such stream; 10014: no such consumer), else 0.
+@wire_case(snake)
+/// Kind of a NATS failure: None | Url | Connect | Handshake | Closed |
+/// Io | Timeout | Server | Protocol | Jetstream | NoMessages |
+/// NoResponders | Header.
+type NatsErrKind = enum {
+    None,
+    /// The URL did not parse (no scheme, bad scheme, no host).
+    Url,
+    /// The dial itself failed (the detail carries the runtime reason).
+    Connect,
+    /// The INFO / CONNECT / PONG handshake did not finish.
+    Handshake,
+    /// The connection is not open.
+    Closed,
+    /// A socket read or write failed, or the payload was over
+    /// `max_payload`.
+    Io,
+    /// No answer within the wait.
+    Timeout,
+    /// The server answered `-ERR`.
+    Server,
+    /// The bytes received do not frame (see `NatsFramer.error`).
+    Protocol,
+    /// A JetStream API error reply.
+    Jetstream,
+    /// A pull consumer had no message for the wait.
+    NoMessages,
+    /// Nothing answers the subject (a 503 status on a request).
+    NoResponders,
+    /// A header block that `with_header` cannot write.
+    Header
+};
+
+/// A NATS failure, on the value channel. `kind` is the closed
+/// `NatsErrKind`; `detail` is the human-readable explanation; `code` is
+/// the JetStream `err_code` where `kind` is `Jetstream`, else 0.
 type NatsError {
-    kind: String = "";
+    /// Failure class: None | Url | Connect | Handshake | Closed | Io |
+    /// Timeout | Server | Protocol | Jetstream | NoMessages |
+    /// NoResponders | Header.
+    kind: NatsErrKind = NatsErrKind::None;
     detail: String = "";
     code: Int = 0;
 }
 
-/// One protocol frame as the server sent it. `op` is one of
-/// INFO, MSG, HMSG, PING, PONG, OK, ERR, and only the fields that op
-/// defines are current — the rest still hold an earlier frame's. For
-/// MSG and HMSG: `subject`, `sid`, `reply` ("" when none) and `data`;
-/// HMSG adds `headers`, the raw header block including the `NATS/1.0`
-/// status line. For INFO the JSON is in `text`; for ERR the server's
-/// message.
+/// One protocol frame as the server sent it. `op` is the closed
+/// `FrameOp`, and only the fields that op defines are current — the
+/// rest still hold an earlier frame's. For MSG and HMSG: `subject`,
+/// `sid`, `reply` ("" when none) and `data`; HMSG adds `headers`, the
+/// raw header block including the `NATS/1.0` status line. For INFO the
+/// JSON is in `text`; for ERR the server's message.
 type NatsFrame {
-    op: String = "";
+    /// Frame opcode: None | Msg | Hmsg | Info | Ping | Pong | Ok | Err.
+    op: FrameOp = FrameOp::None;
     subject: String = "";
     sid: Int = 0;
     reply: String = "";
@@ -47,55 +100,103 @@ type PubAck {
     duplicate: Bool = false;
 }
 
+/// What a stream does with a message when its limits are reached
+/// (`StreamSpec.retention`). Wire spelling is snake_case.
+@wire_case(snake)
+/// Stream retention: Limits (kept until a limit removes it) | Interest
+/// (removed once every consumer has acknowledged it) | WorkQueue
+/// (removed once one consumer has; consumers may not overlap).
+type Retention = enum { Limits, Interest, WorkQueue };
+
+/// Where a stream keeps its messages (`StreamSpec.storage`).
+@wire_case(snake)
+/// Stream storage: File | Memory.
+type Storage = enum { File, Memory };
+
+/// What a full stream does (`StreamSpec.discard`).
+@wire_case(snake)
+/// Discard policy: Old (removes its oldest message) | New (refuses the
+/// publish).
+type Discard = enum { Old, New };
+
+/// Where a new durable consumer starts (`ConsumerSpec.deliver`). Wire
+/// spelling is snake_case and matches the JetStream API's own
+/// `deliver_policy` values.
+@wire_case(snake)
+/// Delivery start policy: All | Last | New | ByStartSequence |
+/// ByStartTime | LastPerSubject.
+type DeliverPolicy = enum {
+    All,
+    Last,
+    New,
+    ByStartSequence,
+    ByStartTime,
+    LastPerSubject
+};
+
+/// The JetStream API spelling of `r`: `Retention::WorkQueue` is
+/// "workqueue" on that API (one word), the other two match their
+/// snake_case name.
+fn retention_api(r: Retention) -> String {
+    if r == Retention::WorkQueue { return "workqueue"; }
+    return Retention::name(r);
+}
+
 /// A stream's settings, for `js_stream_create_with` and
 /// `js_stream_update`. `subjects` is comma-separated, wildcards
-/// allowed. `retention`: "limits" (kept until a limit removes it),
-/// "workqueue" (removed once a consumer acknowledges it; consumers may
-/// not overlap) or "interest" (removed once every consumer has).
-/// `storage`: "file" or "memory". The limits are off at 0:
-/// `max_age_ms` (how long a message is kept), `max_msgs`, `max_bytes`
-/// and `max_msgs_per_subject`. `discard`, what a full stream does: "old"
-/// removes its oldest message, "new" refuses the publish; with
-/// `discard_new_per_subject` (and `discard` "new") a subject at
+/// allowed. `retention`: Limits (kept until a limit removes it),
+/// WorkQueue (removed once a consumer acknowledges it; consumers may
+/// not overlap) or Interest (removed once every consumer has).
+/// `storage`: File or Memory. The limits are off at 0:
+/// `max_age` (how long a message is kept), `max_msgs`, `max_bytes`
+/// and `max_msgs_per_subject`. `discard`, what a full stream does: Old
+/// removes its oldest message, New refuses the publish; with
+/// `discard_new_per_subject` (and `discard` New) a subject at
 /// `max_msgs_per_subject` refuses its publish while the others take
-/// theirs. `duplicate_window_ms`: how long a `Nats-Msg-Id` is remembered
-/// (0: the server's default, 2 minutes). `allow_msg_ttl`: a publish may
+/// theirs. `duplicate_window`: how long a `Nats-Msg-Id` is remembered
+/// (0s: the server's default, 2 minutes). `allow_msg_ttl`: a publish may
 /// set its own message's age with a `Nats-TTL` header (nats-server
 /// 2.11; it cannot be turned off again).
 type StreamSpec {
     name: String = "";
     subjects: String = "";
-    retention: String = "limits";
-    storage: String = "file";
-    max_age_ms: Int = 0;
+    /// Retention: Limits | Interest | WorkQueue.
+    retention: Retention = Retention::Limits;
+    /// Storage: File | Memory.
+    storage: Storage = Storage::File;
+    max_age: Duration = 0s;
     max_msgs: Int = 0;
-    max_bytes: Int = 0;
+    /// Byte ceiling (`0B`: the server's default, no limit).
+    max_bytes: ByteCount = 0B;
     max_msgs_per_subject: Int = 0;
-    discard: String = "old";
+    /// What a full stream does: Old | New.
+    discard: Discard = Discard::Old;
     discard_new_per_subject: Bool = false;
-    duplicate_window_ms: Int = 0;
+    duplicate_window: Duration = 0s;
     allow_msg_ttl: Bool = false;
 }
 
-/// A durable pull consumer. `deliver` is where a new one starts:
-/// "all" (the stream's first message), "new" (only what arrives after
-/// it is created), "last" (the last message), "by_start_sequence"
-/// (from `start_seq`) or "by_start_time" (from `start_time`, RFC 3339
-/// such as "2026-09-24T00:00:00Z"). `filter` narrows it to one subject
-/// ("" for the whole stream). An unacknowledged message comes again
-/// after `ack_wait_ms` (0: the server's default, 30 s). With
-/// `max_ack_pending` > 0 the server hands out no more than that many
-/// unacknowledged messages at once (0: the server's default, 1000).
-/// With `max_deliver` > 0 a message is delivered at most that many
-/// times, and one never acknowledged by then is left alone (0: the
-/// server's default, no limit).
+/// A durable pull consumer. `deliver` is where a new one starts: All
+/// (the stream's first message), New (only what arrives after it is
+/// created), Last (the last message), ByStartSequence (from
+/// `start_seq`), ByStartTime (from `start_time`, RFC 3339 such as
+/// "2026-09-24T00:00:00Z") or LastPerSubject (the last message of each
+/// subject). `filter` narrows it to one subject ("" for the whole
+/// stream). An unacknowledged message comes again after `ack_wait` (0s:
+/// the server's default, 30 s). With `max_ack_pending` > 0 the server
+/// hands out no more than that many unacknowledged messages at once (0:
+/// the server's default, 1000). With `max_deliver` > 0 a message is
+/// delivered at most that many times, and one never acknowledged by
+/// then is left alone (0: the server's default, no limit).
 type ConsumerSpec {
     durable: String = "";
     filter: String = "";
-    deliver: String = "all";
+    /// Where a new consumer starts: All | Last | New | ByStartSequence
+    /// | ByStartTime | LastPerSubject.
+    deliver: DeliverPolicy = DeliverPolicy::All;
     start_seq: Int = 0;
     start_time: String = "";
-    ack_wait_ms: Int = 0;
+    ack_wait: Duration = 0s;
     max_ack_pending: Int = 0;
     max_deliver: Int = 0;
 }
@@ -105,7 +206,7 @@ type ConsumerSpec {
 ///
 /// - `AtLeastOnce` (the default): every message is kept until the
 ///   server has it, written again after a reconnect, and one still
-///   unacknowledged after `ack_window_ms` violates the conn's
+///   unacknowledged after `ack_window` violates the conn's
 ///   `delivery` closure.
 /// - `Latest`: a latest-value signal. Per subject, only the newest
 ///   message the server has not confirmed is kept; a newer one replaces

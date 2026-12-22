@@ -32,15 +32,25 @@
 //
 // `name` carries the human-readable layer label ("dense_0",
 // "dense_1"), useful for debug printing and for snapshot Bytes
-// keying. `activation` is the activation-fn name string
-// ("sigmoid" | "relu" | "tanh" | "linear"); the model branches
-// on this in forward() and train_step().
+// keying. `activation` is the closed `Activation` @wire_case enum
+// (Linear | Relu | Sigmoid | Tanh) — no longer a free-form String —
+// and the model branches on it in forward() and train_step().
 
+/// Closed activation vocabulary carried by `Layer.activation`. Wire
+/// spelling is snake_case (`Activation::parse(s)` /
+/// `Activation::name(v)`), matching the `meta_csv` activation column.
+@wire_case(snake)
+/// `Layer.activation`: Linear | Relu | Sigmoid | Tanh.
+type Activation = enum { Linear, Relu, Sigmoid, Tanh };
+
+/// One dense layer's metadata record: name, input/output dims,
+/// activation, and the Int windows (`weights_offset`/`weights_count`,
+/// `biases_offset`/`biases_count`) into the Model's flat parameter buffer.
 type Layer {
     name: String = "";
     input_dim: Int = 0;
     output_dim: Int = 0;
-    activation: String = "linear";
+    activation: Activation = Activation::Linear;
 
     // Window into Model.params for this layer's W matrix
     // (row-major, output_dim rows x input_dim cols).

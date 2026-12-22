@@ -188,7 +188,7 @@ locus CalcDemo {
 
         // ----- 5. Unknown tool (Registry-side failure) --------
         // The fallible method `reg.dispatch` raises
-        // ToolError { kind: "unknown_tool", ... } here; the `or`
+        // ToolError { kind: ToolErrKind::UnknownTool, ... } here; the `or`
         // handler converts it into the same ToolResult shape the
         // demo printed before so the contract surface stays
         // visible to the test oracle.
@@ -219,7 +219,7 @@ locus CalcDemo {
 fn err_to_result(e: tools::ToolError) -> tools::ToolResult {
     return tools::ToolResult {
         call_id: "",
-        content: e.kind + ": " + e.detail,
+        content: tools::ToolErrKind::name(e.kind) + ": " + e.detail,
         is_error: true
     };
 }

@@ -8,64 +8,69 @@
 // `is_active()` probe. No `@ffi` declarations, no glue.c, no
 // hale.toml — this is a pure-Hale seed now.
 
-// True when fd refers to a terminal. fd 1 (stdout) is the one
-// that matters for "should I emit color" decisions; fd 2 for
-// stderr-lane loggers.
+/// True when fd refers to a terminal. fd 1 (stdout) is the one
+/// that matters for "should I emit color" decisions; fd 2 for
+/// stderr-lane loggers.
 fn is_tty(fd: Int) -> Bool {
     return std::term::is_tty(fd);
 }
 
-// Terminal width in columns. 0 when stdout is not a tty.
+/// Terminal width in columns. 0 when stdout is not a tty.
 fn width() -> Int {
     let ts = std::term::size();
     return ts.cols;
 }
 
-// Terminal height in rows. 0 when stdout is not a tty.
+/// Terminal height in rows. 0 when stdout is not a tty.
 fn height() -> Int {
     let ts = std::term::size();
     return ts.rows;
 }
 
-// Write s to stdout in one write(2) syscall. The stdlib
-// primitive fflushes stdout first, so raw frames interleave
-// correctly with buffered println output. Returns bytes
-// written (-1 on error).
+/// Write s to stdout in one write(2) syscall. The stdlib
+/// primitive fflushes stdout first, so raw frames interleave
+/// correctly with buffered println output. Returns bytes
+/// written (-1 on error).
 fn write_raw(s: String) -> Int {
     return std::io::stdout::write_bytes(s);
 }
 
-// Read one byte from stdin, waiting up to timeout_ms.
-// Returns 0..255 = byte, -1 = timeout, -2 = EOF / error.
-// Pair with RawMode for unbuffered per-key reads; in cooked
-// mode bytes arrive line-at-a-time.
-fn read_byte(timeout_ms: Int) -> Int {
-    return std::io::stdin::read_byte(timeout_ms);
+/// Read one byte from stdin, waiting up to the native `timeout`
+/// Duration (truncated to whole milliseconds at the syscall boundary —
+/// the stdlib primitive takes millisecond ticks).
+/// Returns 0..255 = byte, -1 = timeout, -2 = EOF / error.
+/// Pair with RawMode for unbuffered per-key reads; in cooked
+/// mode bytes arrive line-at-a-time.
+fn read_byte(timeout: Duration) -> Int {
+    return std::io::stdin::read_byte(timeout / 1ms);
 }
 
 // ---- RawMode — birth-acquires / dissolve-restores ----
-//
-// let raw = term::RawMode { };
-// ... per-byte input via term::read_byte ...
-// // scope exit restores the terminal (m82 dissolve timing).
-//
-// Wraps std::term::RawMode (the owned `guard` field does the
-// termios toggle; the F.29 cascade restores it after this
-// locus's dissolve) and adds the `is_active()` probe the
-// stdlib guard doesn't expose — callers degrade to line-based
-// input when stdin is piped. The stdlib guard registers a
-// runtime atexit restore, and every runtime panic path exits
-// via exit() (hale #106), so the terminal is restored on
-// panic / error / return with no lib-side hook.
-//
-// In raw mode ISIG is off: Ctrl-C arrives as byte 3, not
-// SIGINT — the caller owns the quit path. OPOST is off too, so
-// println emits bare "\n" without carriage return; use
-// term::write_raw with explicit "\r\n" or cursor addressing
-// while raw mode is active.
+
+/// let raw = term::RawMode { };
+/// ... per-byte input via term::read_byte ...
+/// // scope exit restores the terminal (m82 dissolve timing).
+///
+/// Wraps std::term::RawMode (the owned `guard` field does the
+/// termios toggle; the F.29 cascade restores it after this
+/// locus's dissolve) and adds the `is_active()` probe the
+/// stdlib guard doesn't expose — callers degrade to line-based
+/// input when stdin is piped. The stdlib guard registers a
+/// runtime atexit restore, and every runtime panic path exits
+/// via exit() (hale #106), so the terminal is restored on
+/// panic / error / return with no lib-side hook.
+///
+/// In raw mode ISIG is off: Ctrl-C arrives as byte 3, not
+/// SIGINT — the caller owns the quit path. OPOST is off too, so
+/// println emits bare "\n" without carriage return; use
+/// term::write_raw with explicit "\r\n" or cursor addressing
+/// while raw mode is active.
 locus RawMode {
     params {
+        /// True when stdin is a tty and raw mode was acquired.
         active: Bool = false;
+        /// Underlying std::term::RawMode guard (termios toggle +
+        /// atexit restore).
         guard: std::term::RawMode = std::term::RawMode { };
     }
     birth() {
@@ -73,8 +78,8 @@ locus RawMode {
         // state for callers (enable succeeds iff stdin is a tty).
         self.active = std::term::is_tty(0);
     }
-    // False when stdin isn't a tty (piped input) — callers can
-    // degrade to line-based input instead of failing.
+    /// False when stdin isn't a tty (piped input) — callers can
+    /// degrade to line-based input instead of failing.
     fn is_active() -> Bool {
         return self.active;
     }

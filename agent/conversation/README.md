@@ -5,6 +5,13 @@ stream of `Message` records bounded by `max_messages`, and
 surfaces the state as a tab-separated string for direct hand-off
 to an LLM request.
 
+**Strong typing (hale 0.55.1).** `Message.role` is the closed
+`@wire_case(snake)` enum `conv::Role` — not a bare String — and
+`Conversation.max_messages` is the bounded `conv::MaxMessages`
+Int range `1..=10000`, not a bare Int. An out-of-range cap is
+rejected at the literal (`conv::MaxMessages(0) or clamp` yields
+the nearest bound).
+
 ```hale
 import "vendor/pond/agent/conversation" as conv;
 
@@ -14,7 +21,7 @@ let c = conv::Conversation {
 };
 
 c.append(conv::Message {
-    role:    "user",
+    role:    conv::Role::User,
     content: "hello",
     ts:      `2026-05-16T00:00:00Z`,
 });
@@ -28,7 +35,9 @@ Per `pond/CONTRACTS.md § pond/agent/conversation/`.
 
 | Member                | Shape                                                  |
 |-----------------------|--------------------------------------------------------|
-| `Message`             | type — `{ role: String; content: String; ts: Time; }` |
+| `Role`                | type — `@wire_case(snake) enum { System, User, Assistant, Tool, Other(String) }` |
+| `MaxMessages`         | type — `Int { range: 1..=10000; }` |
+| `Message`             | type — `{ role: Role; content: String; ts: Time; }` |
 | `Conversation`        | locus — see below                                      |
 | `ConversationUpdated` | topic — decl in `conversation.hl` (co-located with the publisher while the upstream hale-check divergence is open), payload `Message`; subscribe via `conv::ConversationUpdated` (the pre-2026-06-12 literal wire subject `"conv.updated"` is retired — see FRICTION.log) |
 
@@ -37,8 +46,8 @@ Per `pond/CONTRACTS.md § pond/agent/conversation/`.
 ```hale
 locus Conversation {
     params {
-        system_prompt: String = "";
-        max_messages:  Int    = 100;
+        system_prompt: String     = "";
+        max_messages:  MaxMessages = 100;   // Int range 1..=10000
         // ...internal state fields (see conversation.hl)
     }
     bus { publish ConversationUpdated; }

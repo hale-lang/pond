@@ -12,21 +12,46 @@
 // max_control_line is 4 KiB).
 const MAX_CONTROL_LINE: Int = 4096;
 
+// Byte sizes on this wire: payload ceilings, buffer sizes, stream caps.
+unit B;
+unit KiB = 1024 B;
+unit MiB = 1024 KiB;
+type ByteCount = quantity Int in B;
+
+// A TCP port on a NATS server (4222 by default).
+type Port = Int { range: 1..=65535; };
+
 fn crlf() -> String { return "\r\n"; }
 
 /// `CONNECT {…}` with the options this client speaks: no verbose
 /// `+OK`s, headers on, `echo` as asked (false keeps a process's own
-/// publishes from coming back to it), and whichever credentials are
-/// set (a token wins over user/pass).
-fn connect_line(user: String, pass: String, token: String, name: String, echo: Bool) -> String {
-    return connect_line_of(user, pass, token, name, echo, false);
-}
-
-/// `connect_line` for a sealed credential: its place is left empty for
-/// `with_secret` to fill — `user`'s `pass` when there is a user, the
-/// `auth_token` when there is none.
+/// publishes from coming back to it), and `user` when there is one.
+///
+/// The password — or with no `user` the token — is a sealed credential's
+/// and never a plain String: its place is left empty for `with_secret`
+/// to fill, `user`'s `pass` when there is a user, the `auth_token` when
+/// there is none.
 fn sealed_connect_line(user: String, name: String, echo: Bool) -> String {
-    return connect_line_of(user, "", "", name, echo, true);
+    let b = std::json::Builder { };
+    b.begin_object();
+    b.bool_field("verbose", false);
+    b.bool_field("pedantic", false);
+    b.bool_field("tls_required", false);
+    b.string_field("lang", "hale");
+    b.string_field("version", "0.1.0");
+    b.int_field("protocol", 1);
+    b.bool_field("headers", true);
+    b.bool_field("no_responders", true);
+    b.bool_field("echo", echo);
+    if len(name) > 0 { b.string_field("name", name); }
+    if len(user) == 0 {
+        b.string_field("auth_token", "");
+    } else {
+        b.string_field("user", user);
+        b.string_field("pass", "");
+    }
+    b.end_object();
+    return "CONNECT " + b.result() + crlf();
 }
 
 /// `line`, a `sealed_connect_line`, with `secret` in the credential's
@@ -42,38 +67,6 @@ fn with_secret(line: String, secret: String) -> String {
     }
     if at < 0 { return line; }
     return line[0..(at + skip)] + std::json::escape_string(secret) + line[(at + skip)..len(line)];
-}
-
-fn connect_line_of(
-    user: String,
-    pass: String,
-    token: String,
-    name: String,
-    echo: Bool,
-    sealed: Bool
-) -> String {
-    let b = std::json::Builder { };
-    b.begin_object();
-    b.bool_field("verbose", false);
-    b.bool_field("pedantic", false);
-    b.bool_field("tls_required", false);
-    b.string_field("lang", "hale");
-    b.string_field("version", "0.1.0");
-    b.int_field("protocol", 1);
-    b.bool_field("headers", true);
-    b.bool_field("no_responders", true);
-    b.bool_field("echo", echo);
-    if len(name) > 0 { b.string_field("name", name); }
-    if sealed && len(user) == 0 {
-        b.string_field("auth_token", "");
-    } else if len(token) > 0 {
-        b.string_field("auth_token", token);
-    } else if len(user) > 0 {
-        b.string_field("user", user);
-        b.string_field("pass", pass);
-    }
-    b.end_object();
-    return "CONNECT " + b.result() + crlf();
 }
 
 /// `PUB <subject> [reply] <size>\r\n<payload>\r\n`.
@@ -179,7 +172,7 @@ locus NatsFramer {
     // PING must not blank the subject a MSG left; and rebuilding the
     // whole struct into `frame` keeps each old one in this locus's
     // region, where a field write retires what it held.
-    fn control(op: String) { self.frame.op = op; }
+    fn control(op: FrameOp) { self.frame.op = op; }
 
     // Stop framing: `next()` refuses every later frame, so this runs
     // once per stream (until `clear()`).
@@ -214,7 +207,7 @@ locus NatsFramer {
             let size = std::str::parse_int(token_at(line, count - 1)) or - 1;
             if size < 0 { self.stop("MSG size is not a number: ", line); return false; }
             if n < body + size + 2 { return false; }
-            self.frame.op = "MSG";
+            self.frame.op = FrameOp::Msg;
             self.frame.subject = token_at(line, 1);
             self.frame.sid = std::str::parse_int(token_at(line, 2)) or 0;
             self.frame.reply = if count == 5 { token_at(line, 3) } else { "" };
@@ -236,7 +229,7 @@ locus NatsFramer {
                 return false;
             }
             if n < body + total + 2 { return false; }
-            self.frame.op = "HMSG";
+            self.frame.op = FrameOp::Hmsg;
             self.frame.subject = token_at(line, 1);
             self.frame.sid = std::str::parse_int(token_at(line, 2)) or 0;
             self.frame.reply = if count == 6 { token_at(line, 3) } else { "" };
@@ -247,16 +240,16 @@ locus NatsFramer {
         }
         self.rx.shift_front(body);
         if op == "INFO" {
-            self.frame.op = "INFO";
+            self.frame.op = FrameOp::Info;
             self.frame.text = if len(line) > 5 { line[5..len(line)] } else { "" };
             return true;
         }
-        if op == "PING" { self.control("PING"); return true; }
-        if op == "PONG" { self.control("PONG"); return true; }
-        if op == "+OK" { self.control("OK"); return true; }
+        if op == "PING" { self.control(FrameOp::Ping); return true; }
+        if op == "PONG" { self.control(FrameOp::Pong); return true; }
+        if op == "+OK" { self.control(FrameOp::Ok); return true; }
         if op == "-ERR" {
             let text = if len(line) > 5 { line[5..len(line)] } else { "" };
-            self.frame.op = "ERR";
+            self.frame.op = FrameOp::Err;
             self.frame.text = std::str::replace(text, "'", "");
             return true;
         }

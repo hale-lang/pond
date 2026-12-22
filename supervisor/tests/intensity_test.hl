@@ -10,14 +10,16 @@ import ".." as sup;
 
 fn main() {
     // ----- default gate: 3 restarts per 60s window -----
-    let strat = sup::SupStrategy { kind: "one_for_one" };
+    let strat = sup::SupStrategy::OneForOne;
     let s = sup::Supervisor { strategy: strat };
 
-    std::test::assert_eq_int(s.window_start_ns, 0,
+    std::test::assert(!s.has_window,
         "no window open before the first failure");
     std::test::assert(s.intensity_check(), "1st failure permitted");
-    std::test::assert(s.window_start_ns > 0,
+    std::test::assert(s.has_window,
         "first failure opens the window");
+    std::test::assert(s.window_start > 0ns,
+        "first failure stamps the window start");
     std::test::assert_eq_int(s.restart_count, 1,
         "first failure counts as 1");
     std::test::assert(s.intensity_check(), "2nd failure permitted");
@@ -33,24 +35,27 @@ fn main() {
 
     // ----- max_restarts=0: the fresh-window branch always -----
     // permits the FIRST failure; the second is blocked.
-    let strat0 = sup::SupStrategy { kind: "escalate" };
+    let strat0 = sup::SupStrategy::OneForAll;
     let s0 = sup::Supervisor { strategy: strat0, max_restarts: 0 };
     std::test::assert(s0.intensity_check(),
         "a fresh window always permits its first failure");
     std::test::assert(!s0.intensity_check(),
         "second failure blocked when max_restarts=0");
 
-    // ----- negative window: every failure opens a fresh window -----
-    // (now - window_start) > -1 always holds, so the count resets
-    // to 1 on every call and the gate never trips.
-    let stratn = sup::SupStrategy { kind: "one_for_one" };
+    // ----- zero window: every failure opens a fresh window -----
+    // A 1ms sleep between calls makes the elapsed monotonic time
+    // exceed the 0ns window, so the count resets to 1 on every call
+    // and the gate never trips.
+    let stratn = sup::SupStrategy::OneForOne;
     let sn = sup::Supervisor {
         strategy: stratn,
         max_restarts: 1,
-        window_seconds: -1
+        window: 0ns
     };
     std::test::assert(sn.intensity_check(), "expired window: 1st permitted");
+    std::time::sleep(1ms);
     std::test::assert(sn.intensity_check(), "expired window: 2nd permitted");
+    std::time::sleep(1ms);
     std::test::assert(sn.intensity_check(), "expired window: 3rd permitted");
     std::test::assert_eq_int(sn.restart_count, 1,
         "each expired-window failure restarts the count at 1");

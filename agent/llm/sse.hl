@@ -39,20 +39,18 @@
 // `pond/http/client`'s `__recv_response_bytes` builder usage
 // and would benefit from a shared `std::iter::ChunkBuffer`.
 // Logged in FRICTION.log.
+/// Accumulating String of bytes already received over the SSE channel.
+/// `feed_chunk` appends; `next_data_line` extracts one `data:` line at
+/// a time from completed frames. `done` is sticky once end-of-stream
+/// was observed.
 type SseBuffer {
     buf: String = ""; // accumulated bytes (not yet consumed)
     done: Bool = false; // sticky — true once an end-of-stream
     // sentinel was observed
 }
 
-// feed_chunk — append `chunk` (the raw bytes pulled off the
-// TCP stream) to the buffer. Use std::str::from_bytes for the
-// Bytes → String view; SSE is ASCII-only by spec so no NUL
-// truncation risk.
-//
-// Returns a fresh SseBuffer with the chunk appended. Pure
-// (no shared state) so callers can re-bind:
-//   `buf = sse::feed_chunk(buf, chunk);`
+/// Append `chunk` (raw bytes pulled off the TCP stream) to the buffer
+/// and return the fresh SseBuffer (pure; callers re-bind).
 fn feed_chunk(buf: SseBuffer, chunk: Bytes) -> SseBuffer {
     if buf.done {
         return buf;
@@ -76,23 +74,11 @@ type __NextResult {
     has_line: Bool = false;
 }
 
-// next_data_line — pop the first complete SSE frame from `buf`
-// and return its `data:` payload (empty string if the frame
-// had no `data:` line). When no complete frame is yet
-// available (i.e. the buffer doesn't contain `\n\n`), returns
-// has_line=false; the caller waits for more bytes and tries
-// again.
-//
-// End-of-stream sentinels:
-//   - OpenAI: `data: [DONE]` — we strip it and set done=true
-//     on the returned remaining buffer, so the caller's outer
-//     loop terminates.
-//   - Anthropic: `event: message_stop` — same treatment.
-//
-// FRICTION: the OpenAI [DONE] convention deviates from W3C
-// SSE; flagging the per-vendor logic here rather than in the
-// vendor adapters because both end-up running through the
-// same line splitter. Logged in FRICTION.log.
+/// Pop the first complete SSE frame from `buf` and return its `data:`
+/// payload (empty string if the frame had no `data:` line).
+/// has_line=false when no complete frame is available (no `\n\n`).
+/// End-of-stream sentinels (`data: [DONE]`, `event: message_stop`) set
+/// done=true on the returned remaining buffer.
 fn next_data_line(buf: SseBuffer) -> __NextResult {
     if buf.done {
         return __NextResult {
@@ -169,18 +155,9 @@ fn next_data_line(buf: SseBuffer) -> __NextResult {
     };
 }
 
-// extract_anthropic_delta — read the `delta.text` field out of
-// an Anthropic SSE event payload. Anthropic streams as a
-// sequence of typed events whose JSON payload looks like:
-//
-//   {"type":"content_block_delta","index":0,
-//    "delta":{"type":"text_delta","text":"Hello"}}
-//
-// We only care about `content_block_delta`. Other event types
-// (`message_start`, `content_block_start`, `message_delta`,
-// `ping`) are filtered out by returning the empty string.
-//
-// Used by anthropic.hl's stream loop.
+/// Read `delta.text` out of an Anthropic SSE `content_block_delta`
+/// event payload; other event types (message_start, ping, ...) return
+/// the empty string.
 fn extract_anthropic_delta(json_payload: String) -> String {
     let kind = std::json::find_string_field(json_payload, "type");
     if kind != "content_block_delta" {
@@ -193,18 +170,8 @@ fn extract_anthropic_delta(json_payload: String) -> String {
     return std::json::find_string_field(delta, "text");
 }
 
-// extract_openai_delta — read the `choices[0].delta.content`
-// field out of an OpenAI SSE event payload. OpenAI streams
-// as a sequence of chat-completion chunks whose JSON payload
-// looks like:
-//
-//   {"id":"...","object":"chat.completion.chunk",
-//    "choices":[{"index":0,"delta":{"content":"Hello"},
-//                "finish_reason":null}]}
-//
-// We pull choices[0].delta.content. Empty content (the role
-// announcement event has `delta:{role:"assistant"}` only) is
-// filtered out as the empty string.
+/// Read `choices[0].delta.content` out of an OpenAI SSE chat-completion
+/// chunk payload; a role-announcement chunk (no content) yields "".
 fn extract_openai_delta(json_payload: String) -> String {
     let choices = std::json::find_field_raw(json_payload, "choices");
     if len(choices) == 0 {
@@ -222,13 +189,8 @@ fn extract_openai_delta(json_payload: String) -> String {
     return std::json::find_string_field(delta, "content");
 }
 
-// extract_anthropic_stop_reason — Anthropic sends a final
-// message_delta event with the stop_reason; we read it out so
-// the LlmDone payload can carry the vendor's reason tag.
-//
-//   {"type":"message_delta",
-//    "delta":{"stop_reason":"end_turn","stop_sequence":null},
-//    "usage":{"output_tokens":15}}
+/// Read `delta.stop_reason` out of an Anthropic `message_delta` event
+/// payload (empty for any other event type).
 fn extract_anthropic_stop_reason(json_payload: String) -> String {
     let kind = std::json::find_string_field(json_payload, "type");
     if kind != "message_delta" {
@@ -241,9 +203,8 @@ fn extract_anthropic_stop_reason(json_payload: String) -> String {
     return std::json::find_string_field(delta, "stop_reason");
 }
 
-// extract_openai_stop_reason — OpenAI puts finish_reason on
-// the final chunk's choices[0]. We read it alongside delta in
-// the stream loop.
+/// Read `choices[0].finish_reason` out of an OpenAI SSE chunk payload
+/// (empty string when absent).
 fn extract_openai_stop_reason(json_payload: String) -> String {
     let choices = std::json::find_field_raw(json_payload, "choices");
     if len(choices) == 0 {

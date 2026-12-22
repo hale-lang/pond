@@ -69,6 +69,16 @@ contract:
 | `at_checked(m, r, c)`                                    | `Float fallible(IndexError)`  |
 | `set_at_checked(m, r, c, v)`                             | `Float fallible(IndexError)`  |
 
+### Error vocabulary (0.55.1 strong typing)
+
+`MatrixError.kind` is the `@wire_case(snake)` enum
+`mat::MatrixErrKind` — `ShapeMismatch` (`"shape_mismatch"`) | `Empty`
+(`"empty"`). An unknown tag cannot be constructed; round-trip the wire
+spelling with `mat::MatrixErrKind::parse(s)` /
+`mat::MatrixErrKind::name(v)`. `check_matmul_shapes` /
+`check_same_shape` / `check_dot_shapes` fail with it, and the sentinel
+helpers (`error_matrix` / `nan_sentinel`) mirror the same two classes.
+
 ## Matmul complexity
 
 The current `matmul` is the textbook three-nested-loop O(rows_a ·

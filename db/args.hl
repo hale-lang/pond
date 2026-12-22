@@ -11,11 +11,14 @@
 //   a.add("KKN:S:btc-usd"); a.add("0.1"); a.add_null();
 //   driver.exec_params("INSERT INTO contract (symbol,min_tick,note) VALUES ($1,$2,$3)", a);
 
+/// One bind value: `val` is its text form, `is_null` marks a NULL bind.
 type ArgVal {
     val: String = "";
     is_null: Bool = false;
 }
 
+/// Ordered bind list for parameterized queries ($1, $2, ...): build
+/// with add() / add_null(), pass to exec_params / query_params.
 @form(vec)
 locus Args {
     params {
@@ -23,15 +26,20 @@ locus Args {
     }
     capacity { heap data of ArgVal; }
 
+    /// Append a text bind value.
     fn add(s: String) {
         self.push(ArgVal { val: s, is_null: false });
         self.n = self.n + 1;
     }
+    /// Append a NULL bind value.
     fn add_null() {
         self.push(ArgVal { val: "", is_null: true });
         self.n = self.n + 1;
     }
+    /// Number of binds added.
     fn count() -> Int { return self.n; }
+    /// Text value of bind `i` ("" when out of range).
     fn val_at(i: Int) -> String { let a = self.get(i) or ArgVal { }; return a.val; }
+    /// Whether bind `i` is NULL (false when out of range).
     fn null_at(i: Int) -> Bool { let a = self.get(i) or ArgVal { }; return a.is_null; }
 }

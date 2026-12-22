@@ -17,10 +17,11 @@ via `std::io::fs::mktemp` (C9), is written via
 `std::io::fs::write_file`, run via `run_file`, and unlinked on a
 best-effort basis afterwards.
 
-`memory_limit_mb` is plumbed for forward compat but currently a
-documented no-op (no upstream rlimit hook). `timeout_ms` likewise
-isn't enforced because `std::process::run` has no wall-clock
-cutoff — see FRICTION.log for both.
+`memory_limit` (a `ByteCount`, 512MiB default) is plumbed for
+forward compat but currently a documented no-op (no upstream rlimit
+hook). `timeout` (a native `Duration`) likewise isn't enforced
+because `std::process::run` has no wall-clock cutoff — see
+FRICTION.log for both.
 
 ## Surface
 
@@ -34,9 +35,9 @@ to recover, `or discard` if unit.
 ```hale
 // Construct once, reuse across runs.
 let sb = sandbox::Sandbox {
-    runtime:         "python3",
-    timeout_ms:      5000,
-    memory_limit_mb: 256,
+    runtime:      "python3",
+    timeout:      5s,
+    memory_limit: 256MiB,
 };
 
 // Run an inline snippet.
@@ -52,31 +53,41 @@ let r2 = sb.run_file("/srv/agent/scripts/probe.py") or raise;
 | Name           | Shape                                                |
 |----------------|------------------------------------------------------|
 | `SandboxResult`| `exit_code: Int; stdout: String; stderr: String;`    |
-| `SandboxError` | `kind: String; detail: String;` (synthesized payload)|
+| `SandboxError` | `kind: SandboxErrKind; detail: String;` (synthesized payload)|
+| `SandboxErrKind` | `@wire_case(snake)` enum — closed error vocabulary  |
+| `ByteCount`    | `quantity Int in B` (units `B`/`KiB`/`MiB`)          |
 | `Sandbox`      | locus — Service holding runtime + limits             |
 
 ## Error shape
 
-`SandboxError.kind` is one of:
+`SandboxError.kind` is a closed `@wire_case(snake)` enum
+(`SandboxErrKind::parse(s)` / `SandboxErrKind::name(v)`; snake wire
+spelling), so an unknown tag cannot be constructed:
 
-- `"timeout"`      — wall-clock `timeout_ms` elapsed; the runtime
-                     was killed before completing (RESERVED — not
-                     yet enforced, see FRICTION.log).
-- `"oom"`          — RESERVED for future use; surfaced once
-                     `pond/subprocess` plumbs rlimit-style memory
-                     enforcement.
-- `"spawn_failed"` — the underlying subprocess invocation failed.
-- `"io"`           — failed to write the temp file for `run_code`,
-                     or failed to read back the captured output.
+- `SandboxErrKind::Timeout`      — wall-clock `timeout` (Duration) elapsed;
+                                   the runtime was killed before completing
+                                   (RESERVED — not yet enforced, see
+                                   FRICTION.log).
+- `SandboxErrKind::Oom`          — RESERVED for future use; surfaced once
+                                   `pond/subprocess` plumbs rlimit-style
+                                   memory enforcement.
+- `SandboxErrKind::SpawnFailed`  — the underlying subprocess invocation
+                                   failed (a `sub::SpawnErrKind` mapped by
+                                   `map_kind`).
+- `SandboxErrKind::Io`           — failed to write the temp file for
+                                   `run_code`, or failed to read back the
+                                   captured output.
+- `SandboxErrKind::Unsupported`  — reserved legacy tag.
+- `SandboxErrKind::None`         — no error (default).
 
 `detail` is human-readable; typically forwarded from the
 underlying `sub::SpawnError.detail`.
 
 ## Contract deviations
 
-- `memory_limit_mb` is plumbed on the surface but currently a
-  no-op. `pond/subprocess` has no rlimit-style hook in its
-  current contract; enforcement is deferred to the day the
+- `memory_limit` (a `ByteCount`, `512MiB` default) is plumbed on the
+  surface but currently a no-op. `pond/subprocess` has no rlimit-style
+  hook in its current contract; enforcement is deferred to the day the
   stdlib spawn primitive grows a `mem_limit_bytes` field.
 
 ## Building

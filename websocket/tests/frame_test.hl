@@ -3,6 +3,10 @@
 // peek_header + unmask_into, small and 2-byte-extended-length
 // payloads, incomplete-frame signalling, and the opcode maps.
 // Pure byte-shuffling; no sockets.
+//
+// Strong-typing pass (0.55.1): opcodes are `ws::WsOpcode` values and
+// message kinds `ws::WsMsgKind` — the wire byte mapping is exercised
+// through `ws::wire_opcode` / `ws::opcode_of`.
 
 import ".." as ws;
 
@@ -17,13 +21,13 @@ fn main() {
     // ---- client frame (masked) round-trip ----------------------
 
     let payload = std::bytes::from_string("hello");
-    let frame = ws::emit_frame(true, 2, payload, 12345678);
+    let frame = ws::emit_frame(true, ws::WsOpcode::Binary, payload, 12345678);
     // 2 header bytes + 4 mask-key bytes + 5 payload bytes.
     std::test::assert_eq_int(len(frame), 11, "masked frame length 2+4+5");
 
     let hdr = ws::peek_header(frame, 0) or hdr_err(err);
     std::test::assert(hdr.fin, "fin bit set");
-    std::test::assert_eq_int(hdr.opcode, 2, "binary opcode");
+    std::test::assert(hdr.opcode == ws::WsOpcode::Binary, "binary opcode");
     std::test::assert(hdr.masked, "client frame is masked");
     std::test::assert_eq_int(hdr.total, 11, "total consumed = frame length");
     std::test::assert_eq_int(hdr.payload_off, 6, "payload after 2 hdr + 4 key bytes");
@@ -44,12 +48,12 @@ fn main() {
 
     // ---- server frame (unmasked) round-trip --------------------
 
-    let sframe = ws::emit_server_frame(true, 1, payload);
+    let sframe = ws::emit_server_frame(true, ws::WsOpcode::Text, payload);
     std::test::assert_eq_int(len(sframe), 7, "server frame length 2+5 (no mask key)");
 
     let shdr = ws::peek_header(sframe, 0) or hdr_err(err);
     std::test::assert(shdr.fin, "server fin bit set");
-    std::test::assert_eq_int(shdr.opcode, 1, "text opcode");
+    std::test::assert(shdr.opcode == ws::WsOpcode::Text, "text opcode");
     std::test::assert(!shdr.masked, "server frame is unmasked");
     std::test::assert_eq_int(shdr.payload_off, 2, "server payload right after 2-byte header");
     std::test::assert_eq_int(shdr.payload_len, 5, "server payload length 5");
@@ -77,7 +81,7 @@ fn main() {
         i = i + 1;
     }
     let big_payload = std::bytes::from_string(big);
-    let big_frame = ws::emit_frame(true, 2, big_payload, 987654321);
+    let big_frame = ws::emit_frame(true, ws::WsOpcode::Binary, big_payload, 987654321);
     // 2 hdr + 2 extended-length + 4 mask + 200 payload.
     std::test::assert_eq_int(len(big_frame), 208, "extended-length masked frame size");
     // Byte 1 = MASK bit + 126 length code; bytes 2..3 = 0,200 big-endian.
@@ -99,7 +103,7 @@ fn main() {
     std::test::assert(std::str::from_bytes(bout) == big, "200-byte payload content round-trips");
 
     // Server-side extended length too (unmasked).
-    let sbig = ws::emit_server_frame(true, 2, big_payload);
+    let sbig = ws::emit_server_frame(true, ws::WsOpcode::Binary, big_payload);
     std::test::assert_eq_int(len(sbig), 204, "server extended frame 2+2+200");
     std::test::assert_eq_int(
         std::bytes::at(sbig, 1) or - 1,
@@ -112,10 +116,10 @@ fn main() {
 
     // ---- empty payload (ping) ----------------------------------
 
-    let ping = ws::emit_frame(true, 9, b"", 42);
+    let ping = ws::emit_frame(true, ws::WsOpcode::Ping, b"", 42);
     std::test::assert_eq_int(len(ping), 6, "empty masked frame 2+4");
     let phdr = ws::peek_header(ping, 0) or hdr_err(err);
-    std::test::assert_eq_int(phdr.opcode, 9, "ping opcode");
+    std::test::assert(phdr.opcode == ws::WsOpcode::Ping, "ping opcode");
     std::test::assert_eq_int(phdr.payload_len, 0, "ping payload empty");
     std::test::assert_eq_int(phdr.total, 6, "ping total 6");
 
@@ -131,8 +135,8 @@ fn main() {
     // ---- two frames in one buffer: peek at nonzero offset -------
 
     let buf = std::bytes::BytesBuilder { initial_cap: 64 };
-    buf.append(ws::emit_server_frame(true, 1, std::bytes::from_string("abc")));
-    buf.append(ws::emit_server_frame(true, 1, std::bytes::from_string("defg")));
+    buf.append(ws::emit_server_frame(true, ws::WsOpcode::Text, std::bytes::from_string("abc")));
+    buf.append(ws::emit_server_frame(true, ws::WsOpcode::Text, std::bytes::from_string("defg")));
     let two = buf.finish() or raise;
     let h1 = ws::peek_header(two, 0) or hdr_err(err);
     std::test::assert_eq_int(h1.total, 5, "first frame total 2+3");
@@ -150,13 +154,81 @@ fn main() {
         "mask key packs little-endian");
     std::test::assert_eq_int(ws::pack_mask_key(0, 0, 0, 0), 0, "zero key packs to 0");
 
-    std::test::assert_eq_str(ws::opcode_to_kind(1), "text", "opcode 1 text");
-    std::test::assert_eq_str(ws::opcode_to_kind(2), "binary", "opcode 2 binary");
-    std::test::assert_eq_str(ws::opcode_to_kind(8), "close", "opcode 8 close");
-    std::test::assert_eq_str(ws::opcode_to_kind(9), "ping", "opcode 9 ping");
-    std::test::assert_eq_str(ws::opcode_to_kind(10), "pong", "opcode 10 pong");
-    std::test::assert_eq_str(ws::opcode_to_kind(3), "unknown", "opcode 3 unknown");
-    std::test::assert_eq_int(ws::kind_to_opcode("text"), 1, "text opcode 1");
-    std::test::assert_eq_int(ws::kind_to_opcode("close"), 8, "close opcode 8");
-    std::test::assert_eq_int(ws::kind_to_opcode("bogus"), 0, "bogus kind opcode 0");
+    // ---- wire opcode mapping (WsOpcode <-> RFC 6455 byte) -------
+
+    std::test::assert_eq_int(ws::wire_opcode(ws::WsOpcode::Continuation), 0,
+        "continuation wire byte 0");
+    std::test::assert_eq_int(ws::wire_opcode(ws::WsOpcode::Text), 1, "text wire byte 1");
+    std::test::assert_eq_int(ws::wire_opcode(ws::WsOpcode::Binary), 2, "binary wire byte 2");
+    std::test::assert_eq_int(ws::wire_opcode(ws::WsOpcode::Close), 8, "close wire byte 8");
+    std::test::assert_eq_int(ws::wire_opcode(ws::WsOpcode::Ping), 9, "ping wire byte 9");
+    std::test::assert_eq_int(ws::wire_opcode(ws::WsOpcode::Pong), 10, "pong wire byte 10");
+    std::test::assert_eq_int(ws::wire_opcode(ws::WsOpcode::None), 0, "none wire byte 0");
+    std::test::assert_eq_int(ws::wire_opcode(ws::WsOpcode::Unknown), 0,
+        "unknown wire byte 0");
+
+    std::test::assert(ws::opcode_of(0) == ws::WsOpcode::Continuation, "byte 0 continuation");
+    std::test::assert(ws::opcode_of(1) == ws::WsOpcode::Text, "byte 1 text");
+    std::test::assert(ws::opcode_of(2) == ws::WsOpcode::Binary, "byte 2 binary");
+    std::test::assert(ws::opcode_of(8) == ws::WsOpcode::Close, "byte 8 close");
+    std::test::assert(ws::opcode_of(9) == ws::WsOpcode::Ping, "byte 9 ping");
+    std::test::assert(ws::opcode_of(10) == ws::WsOpcode::Pong, "byte 10 pong");
+    std::test::assert(ws::opcode_of(3) == ws::WsOpcode::Unknown, "byte 3 is unknown");
+
+    // ---- opcode -> message kind maps ---------------------------
+
+    std::test::assert(ws::opcode_to_kind(ws::WsOpcode::Text) == ws::WsMsgKind::Text,
+        "text opcode to text kind");
+    std::test::assert(ws::opcode_to_kind(ws::WsOpcode::Binary) == ws::WsMsgKind::Binary,
+        "binary opcode to binary kind");
+    std::test::assert(ws::opcode_to_kind(ws::WsOpcode::Close) == ws::WsMsgKind::Close,
+        "close opcode to close kind");
+    std::test::assert(ws::opcode_to_kind(ws::WsOpcode::Ping) == ws::WsMsgKind::Ping,
+        "ping opcode to ping kind");
+    std::test::assert(ws::opcode_to_kind(ws::WsOpcode::Pong) == ws::WsMsgKind::Pong,
+        "pong opcode to pong kind");
+    std::test::assert(ws::opcode_to_kind(ws::WsOpcode::Unknown) == ws::WsMsgKind::None,
+        "unknown opcode carries no message kind");
+    std::test::assert(ws::opcode_to_kind(ws::WsOpcode::Continuation) == ws::WsMsgKind::None,
+        "continuation opcode carries no message kind");
+
+    std::test::assert(ws::kind_to_opcode(ws::WsMsgKind::Text) == ws::WsOpcode::Text,
+        "text kind to text opcode");
+    std::test::assert(ws::kind_to_opcode(ws::WsMsgKind::Close) == ws::WsOpcode::Close,
+        "close kind to close opcode");
+    std::test::assert(ws::kind_to_opcode(ws::WsMsgKind::None) == ws::WsOpcode::None,
+        "none kind has no opcode");
+
+    // ---- wire_case enum spellings (snake wire strings) ----------
+
+    std::test::assert_eq_str(ws::WsErrKind::name(ws::WsErrKind::Framing), "framing",
+        "WsErrKind wire spelling");
+    let wk = ws::WsErrKind::parse("timeout") or ws::WsErrKind::None;
+    std::test::assert(wk == ws::WsErrKind::Timeout, "WsErrKind parses its wire spelling");
+    std::test::assert_eq_str(ws::WsMsgKind::name(ws::WsMsgKind::Binary), "binary",
+        "WsMsgKind wire spelling");
+    let ph = ws::WsPhase::parse("handshake") or ws::WsPhase::None;
+    std::test::assert(ph == ws::WsPhase::Handshake, "WsPhase parses its wire spelling");
+    let op = ws::WsOpcode::parse("pong") or ws::WsOpcode::None;
+    std::test::assert(op == ws::WsOpcode::Pong, "WsOpcode parses its wire spelling");
+
+    // ---- recv_chunk is a byte-count quantity (4KiB) -------------
+
+    std::test::assert_eq_int(ws::WsClient { }.recv_chunk / 1B, 4096,
+        "client recv_chunk defaults to 4KiB");
+    std::test::assert(ws::WsClient { }.recv_chunk == 4KiB,
+        "recv_chunk compares as a byte count");
+    std::test::assert(ws::WsClient { }.last_message.kind == ws::WsMsgKind::None,
+        "fresh client message kind is None");
+    // An empty url fails birth's parse_url, so last_error carries the
+    // handshake kind; a bare WsError {} is the zero-value None.
+    std::test::assert(ws::WsError { }.kind == ws::WsErrKind::None,
+        "zero WsError kind is None");
+    std::test::assert(ws::WsClient { }.last_error.kind == ws::WsErrKind::Handshake,
+        "empty url fails birth as a handshake error");
+    std::test::assert(ws::WsClient { }.frag_kind == ws::WsMsgKind::None,
+        "fresh client fragment kind is None");
+    std::test::assert_eq_int(ws::WsClient { }.port, 0, "unparsed port is 0");
+    std::test::assert_eq_int(ws::WsClient { }.rx_kernel / 1ns, 0,
+        "kernel rx stamp is a zero Duration");
 }

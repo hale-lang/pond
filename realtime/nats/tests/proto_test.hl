@@ -39,25 +39,21 @@ fn main() {
     );
     std::test::assert_eq_str(nats::unsub_line(3, 0), "UNSUB 3\r\n", "UNSUB at once");
     std::test::assert_eq_str(nats::unsub_line(3, 1), "UNSUB 3 1\r\n", "UNSUB after one");
-    let c = nats::connect_line("ana", "secret", "", "probe", false);
+    // CONNECT carries no plaintext credential: its place is empty for
+    // with_secret to fill, from the sealed credential's one reveal
+    let raw = nats::sealed_connect_line("ana", "probe", false);
     std::test::assert(
-        std::str::starts_with(c, "CONNECT {") && std::str::ends_with(c, "}\r\n"),
-        "CONNECT is one JSON line: " + c,
+        std::str::starts_with(raw, "CONNECT {") && std::str::ends_with(raw, "}\r\n"),
+        "CONNECT is one JSON line: " + raw,
     );
     std::test::assert(
-        std::str::contains(c, "\"user\": \"ana\"")
-            && std::str::contains(c, "\"pass\": \"secret\"")
-            && std::str::contains(c, "\"echo\": false")
-            && std::str::contains(c, "\"headers\": true"),
-        "with the credentials and options: " + c,
+        std::str::contains(raw, "\"user\": \"ana\"")
+            && std::str::contains(raw, "\"pass\": \"\"")
+            && std::str::contains(raw, "\"echo\": false")
+            && std::str::contains(raw, "\"headers\": true"),
+        "with the options, its password left empty: " + raw,
     );
-    let t = nats::connect_line("ana", "secret", "tok", "", true);
-    std::test::assert(
-        std::str::contains(t, "\"auth_token\": \"tok\"") && !std::str::contains(t, "\"user\""),
-        "a token wins over user/pass: " + t,
-    );
-    // a sealed credential's place, filled (JSON-escaped) by with_secret
-    let sp = nats::with_secret(nats::sealed_connect_line("ana", "probe", false), "p\"w");
+    let sp = nats::with_secret(raw, "p\"w");
     std::test::assert(
         std::str::contains(sp, "\"user\": \"ana\"")
             && std::str::contains(sp, "\"pass\": \"p\\\"w\"")
@@ -69,13 +65,18 @@ fn main() {
         std::str::contains(st, "\"auth_token\": \"tok\"") && !std::str::contains(st, "\"user\""),
         "with no user, as the token: " + st,
     );
+    let sn = nats::sealed_connect_line("", "probe", true);
+    std::test::assert(
+        std::str::contains(sn, "\"auth_token\": \"\"") && std::str::contains(sn, "\"echo\": true"),
+        "no user and no credential: the token's place, empty: " + sn,
+    );
 
     // ---- server frames
     let f = nats::NatsFramer { };
     feed_str(f, "INFO {\"server_id\":\"S1\",\"max_payload\":1048576}\r\n");
     std::test::assert(
         f.next()
-            && f.frame.op == "INFO"
+            && f.frame.op == nats::FrameOp::Info
             && std::str::contains(f.frame.text, "\"server_id\":\"S1\""),
         "INFO carries its JSON",
     );
@@ -89,7 +90,7 @@ fn main() {
     feed_str(f, "world\r\n");
     std::test::assert(f.next(), "whole now");
     std::test::assert(
-        f.frame.op == "MSG"
+        f.frame.op == nats::FrameOp::Msg
             && f.frame.subject == "orders.new"
             && f.frame.sid == 7
             && f.frame.reply == "_INBOX.x.9",
@@ -103,18 +104,18 @@ fn main() {
 
     // several frames in one read, in order
     feed_str(f, "PING\r\nMSG a.b 1 3\r\nabc\r\n+OK\r\nPONG\r\n-ERR 'Authorization Violation'\r\n");
-    std::test::assert(f.next() && f.frame.op == "PING", "PING first");
+    std::test::assert(f.next() && f.frame.op == nats::FrameOp::Ping, "PING first");
     std::test::assert(
         f.next()
-            && f.frame.op == "MSG"
+            && f.frame.op == nats::FrameOp::Msg
             && f.frame.reply == ""
             && std::str::from_bytes(f.frame.data) == "abc",
         "MSG without a reply",
     );
-    std::test::assert(f.next() && f.frame.op == "OK", "+OK");
-    std::test::assert(f.next() && f.frame.op == "PONG", "PONG");
+    std::test::assert(f.next() && f.frame.op == nats::FrameOp::Ok, "+OK");
+    std::test::assert(f.next() && f.frame.op == nats::FrameOp::Pong, "PONG");
     std::test::assert(
-        f.next() && f.frame.op == "ERR" && f.frame.text == "Authorization Violation",
+        f.next() && f.frame.op == nats::FrameOp::Err && f.frame.text == "Authorization Violation",
         "-ERR with its message: " + f.frame.text,
     );
     std::test::assert(!f.next(), "the read is used up");
@@ -134,7 +135,8 @@ fn main() {
     // HMSG: headers, a status line, and a payload
     feed_str(f, "HMSG js.in 4 $JS.ACK.S.C.1.2.3.4.5 20 23\r\nNATS/1.0\r\nX-A: 1\r\n\r\nabc\r\n");
     std::test::assert(
-        f.next() && f.frame.op == "HMSG" && f.frame.reply == "$JS.ACK.S.C.1.2.3.4.5",
+        f.next() && f.frame.op == nats::FrameOp::Hmsg
+            && f.frame.reply == "$JS.ACK.S.C.1.2.3.4.5",
         "HMSG with a reply",
     );
     std::test::assert(

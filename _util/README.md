@@ -13,27 +13,30 @@ Every util is:
   Duration / String / Bytes). No exotic types in fn signatures
   (G18 — qualified cross-seed types don't survive two-hop import).
 
+The three superseded pre-`std::` bridges (`intfloat/`,
+`decimal_float/`, `duration_int/`) have been retired: the stdlib
+now provides the native conversions these helpers existed for
+(`Duration` arithmetic and `std::time::monotonic()`, `Time` /
+`std::time` helpers, native Int/Float/Decimal ops).
+
 ## Available utils
 
 | Path | Surface | Consolidates |
 |------|---------|--------------|
-| `intfloat/` | `IntFloat.to_float(n: Int) -> Float`, `IntFloat.from_float(f: Float) -> Int` | `int_to_float` ASCII-roundtrip helper (KNOWN_GOTCHAS G30) |
-| `decimal_float/` | `DecimalFloat.to_float(d: Decimal) -> Float`, `DecimalFloat.from_float(f: Float) -> Decimal`, `DecimalFloat.abs(d: Decimal) -> Decimal` | The `decimal_to_float` / `float_to_decimal` bridge duplicated across downstream-consumer, downstream-consumer, downstream-consumer, downstream-consumer (KNOWN_GOTCHAS G26) |
-| `duration_int/` | `DurationInt.to_ns(d: Duration) -> Int`, `DurationInt.to_seconds(d: Duration) -> Int`, `DurationInt.now_ns() -> Int`, `DurationInt.now_seconds() -> Int` | The `__duration_to_int` / `__mono_seconds` / `__ns_to_seconds` helpers in tracing, sessions, supervisor, downstream-consumer |
-| `kvpack/` | `KvPack.get(data: String, key: String) -> String`, `KvPack.set(data, key, val) -> String`, `KvPack.has(data, key) -> Bool` | The tab-separated `k1=v1\tk2=v2\t...` walker pattern in sessions, router::RouteParams, metrics::Labels |
+| `kvpack/` | `KvPack.get(data: String, key: String) -> String`, `KvPack.set(data, key, val) -> String`, `KvPack.has(data, key) -> Bool` | The tab-separated `k1=v1\tk2=v2\t...` walker pattern (sessions `Session.data`, and any packed key/value block) |
 | `rowbuf/` | `RowBuf.nth_field(row, n) -> String`, `RowBuf.row_count(buf) -> Int`, `RowBuf.nth_row(buf, idx) -> String`, `RowBuf.remove_row(buf, target_first_field) -> String` | The `__nth_field` / `__row_field` / `__remove_row` family in tracing, migrations, jobs |
 
 ## Consumer model
 
 ```hale
-import "vendor/pond/_util/decimal_float" as decf;
-import "vendor/pond/_util/duration_int" as durint;
+import "vendor/pond/_util/kvpack" as kv;
+import "vendor/pond/_util/rowbuf" as rb;
 
 fn main() {
-    let df = decf::DecimalFloat { };
-    let di = durint::DurationInt { };
-    let p_f = df.to_float(170.25d);
-    let now = di.now_seconds();
+    let rowbuf = rb::RowBuf { };
+    let packed = kv::KvPack { };
+    let first = rowbuf.nth_field("a\tb\tc", 0);
+    let v = packed.get("user_id=42\trole=admin", "user_id");
     // ...
 }
 ```
@@ -57,11 +60,8 @@ importing a middle lib that imports the real
 position — builds and runs clean, output correct
 (`a=1\tb=2`, bold SGR wrap).
 
-So tier libs CAN now import `_util` libs. The existing tier
-libs' local helper copies have NOT yet been migrated — each
-lib's FRICTION.log flags its duplication, and the collapse
-happens in that lib's own cleanup pass, not here. Note the
-re-export barrier still holds by design: an app that wants to
+So tier libs CAN now import `_util` libs. Note the re-export
+barrier still holds by design: an app that wants to
 name a `_util` type must import that `_util` lib itself.
 
 ## Adding a new util

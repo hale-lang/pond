@@ -1,6 +1,5 @@
 // pond/tracing — Tracer locus.
 
-import "../_util/duration_int" as durint;
 import "../_util/rowbuf" as rb;
 
 //
@@ -47,6 +46,10 @@ import "../_util/rowbuf" as rb;
 //
 //     <id>\t<parent_id>\t<name>\t<start_ns>\t<end_ns>\t<attrs>\n
 //
+// The buffers pack each monotonic reading as whole nanoseconds
+// (`monotonic() / 1ns`) because rows are strings; the public `Span`
+// record carries native Duration values.
+//
 // Lookups are linear scans over the buffer — fine for trace
 // budgets typical of a single request (~10s of spans). When a
 // workload pushes against this, the @form(hashmap) flip is the
@@ -63,63 +66,54 @@ import "../_util/rowbuf" as rb;
 
 // =====================================================================
 // Transport: the stdlib client (`std::http::post`) since
-// 2026-08-04 — the old `pond/http/client` transport was promoted
-// upstream in hale v0.11.4, so `export_otlp` needs no cross-lib
-// import and a consumer vendors `pond/tracing` (plus `_util`)
-// without `pond/http`. (Historical note: the old re-export
-// barrier is about naming, not resolution.)
+// 2026-08-04 — the stdlib client is the transport, so `export_otlp`
+// needs no cross-lib import and a consumer vendors `pond/tracing`
+// (plus `_util`) alone.
 // =====================================================================
 
 // =====================================================================
 // Bus channel — the SpanCompleted topic decl is CO-LOCATED with
-// its publisher. `hale build` / `hale run` accept a sibling-file
-// decl since upstream WS3.3 (2026-06-11), but `hale check` still
-// resolves topics file-locally ("publish references unknown
-// topic") — the check-vs-build divergence logged upstream. Keep
-// the decl in this file until `hale check` catches up so the
-// repo's own verification gate (`hale check <lib>/`) stays green.
-// Subscribers wire up by qualified ident:
+// its publisher. Subscribers wire up by qualified ident:
 //
 //   bus { subscribe trace::SpanCompleted as on_span; }
 // =====================================================================
+/// Published on end_span with the completed Span payload; subscribers (OTLP,
+/// JSON logger, tree printers) consume it. Wire subject "trace.span.completed".
 topic SpanCompleted { payload: Span; subject: "trace.span.completed"; }
 
+/// One-per-app trace hub: opens spans (start_span), attaches attributes,
+/// closes them (end_span publishes SpanCompleted), and exports completed
+/// spans as OTLP/HTTP JSON (export_otlp). Span state lives in packed buffers.
 locus Tracer {
     params {
-        // Required: service name reported in OTLP exports.
+        /// Service name reported in OTLP exports.
         service_name: String = "pond-tracing";
 
-        // Monotonic span counter; assigned to each start_span
-        // call as a decimal-string id. Starts at 1 so id "0"
-        // never collides with the empty-string root sentinel.
+        /// Monotonic span counter; the next decimal-string span id to assign.
         next_id: Int = 1;
 
         // Packed buffers — see "Storage shape" above.
+        /// Tab/newline-separated rows of currently open spans.
         open_buf: String = "";
+        /// Tab/newline-separated rows of completed spans awaiting export.
         completed_buf: String = "";
     }
 
     bus {
-        // Publish by topic ident; the topic decl above carries
-        // the wire subject. Upstream A1 (`f9068fa`) closed the
-        // mangle-rewrite gap that previously forced the literal-
-        // subject form here.
         publish SpanCompleted;
     }
 
-    // start_span — open a new span; return its SpanId.
-    //
-    // `parent.id == ""` flags a root span (no enclosing scope).
-    // The returned SpanId is the handle the caller threads into
-    // add_attr / end_span. The handle is also what a child
-    // start_span call passes as `parent` to nest properly.
+    /// Open a new span and return its SpanId; `parent.id == ""` flags a root
+    /// span. Thread the returned id into add_attr / end_span, or pass it as
+    /// `parent` to nest a child span.
     fn start_span(name: String, parent: SpanId) -> SpanId {
         let id_str = to_string(self.next_id);
         self.next_id = self.next_id + 1;
 
-        let di = durint::DurationInt { };
-        let t0 = std::time::monotonic();
-        let start_ns = di.to_ns(t0);
+        // Native monotonic Duration reading — `Span.start` carries the
+        // Duration; the packed row stores whole nanoseconds because
+        // rows are strings.
+        let start_ns = std::time::monotonic() / 1ns;
 
         // Append one row to open_buf.
         self.open_buf = self.open_buf
@@ -132,25 +126,16 @@ locus Tracer {
         return SpanId { id: id_str };
     }
 
-    // end_span — close an open span. Composes the completed
-    // Span, publishes SpanCompleted, and stashes the span in
-    // the export buffer for export_otlp.
-    //
-    // Silently no-ops if the id isn't found in open_buf (e.g.
-    // double-end_span on the same id) — surfacing that as an
-    // error would be a structural-failure case for a future
-    // closure-violation pass; v1 prefers the silent no-op so
-    // mis-paired calls don't take down the host locus.
+    /// Close an open span: compose the completed Span, publish SpanCompleted,
+    /// and stash it in the export buffer. Silently no-ops if `id` isn't open.
     fn end_span(id: SpanId) {
         let row = self.__find_open_row(id.id);
         if len(row) == 0 {
             // No matching open span — no-op.
             let _ = id.id;
         } else {
-            let di = durint::DurationInt { };
             let rows = rb::RowBuf { };
-            let t1 = std::time::monotonic();
-            let end_ns = di.to_ns(t1);
+            let end_ns = std::time::monotonic() / 1ns;
 
             // Parse the row's fields. Order: id, parent, name,
             // start_ns, attrs.
@@ -178,20 +163,16 @@ locus Tracer {
                 id: SpanId { id: id.id },
                 parent: SpanId { id: parent_id },
                 name: name,
-                start_ns: start_ns,
-                end_ns: end_ns,
+                start: start_ns * 1ns,
+                end: end_ns * 1ns,
                 attrs: attrs,
             };
             SpanCompleted <- span;
         }
     }
 
-    // add_attr — append `key=val\t` to the open span's attrs.
-    //
-    // Silent no-op if the span isn't open. Order is preserved
-    // (attrs are append-only); duplicate keys are NOT
-    // deduplicated — sinks pick the last-wins or first-wins
-    // policy as they see fit.
+    /// Append `key=val\t` to the open span's attrs (append-only, order
+    /// preserved, duplicates kept); silent no-op if the span isn't open.
     fn add_attr(id: SpanId, key: String, val: String) {
         let row = self.__find_open_row(id.id);
         if len(row) == 0 {
@@ -217,25 +198,10 @@ locus Tracer {
         }
     }
 
-    // export_otlp — assemble the OTLP/HTTP JSON batch from the
-    // completed-spans buffer and POST it to `endpoint` as
-    // `application/json` via pond/http/client.
-    //
-    // Per the v0.8.1 two-channel rule, this method carries
-    // `fallible(TraceError)` directly: failure routes through the
-    // value channel as a `TraceError { kind; detail; }`. Callers
-    // address it with `or raise` / `or handler(err)`.
-    //
-    // Error kinds:
-    //   "io"      — the transport failed (connect / send / recv /
-    //               bad response); the underlying std::http::HttpError
-    //               is folded into `detail`.
-    //   "non_2xx" — the collector answered outside 200..299.
-    //
-    // The completed-span buffer is cleared ONLY on a 2xx success,
-    // so a retry after any failure re-exports the same batch.
-    //
-    // No-op + success (Unit) when the export buffer is empty.
+    /// Assemble the OTLP/HTTP JSON batch from the completed-spans buffer and
+    /// POST it to `endpoint` as application/json. Error kinds: TraceErrKind::Io
+    /// (transport failed) and TraceErrKind::Non2xx (collector rejected). The
+    /// buffer is cleared only on 2xx; an empty buffer is a successful no-op.
     fn export_otlp(endpoint: String) -> () fallible(TraceError) {
         if len(self.completed_buf) == 0 {
             // Nothing to export — success.
@@ -249,7 +215,7 @@ locus Tracer {
             ) or __raise_transport(err, endpoint);
             if resp.status < 200 || resp.status >= 300 {
                 fail TraceError {
-                    kind: "non_2xx",
+                    kind: TraceErrKind::Non2xx,
                     detail: "OTLP collector at " + endpoint
                         + " rejected the batch with status "
                         + to_string(resp.status),
@@ -299,26 +265,26 @@ locus Tracer {
 // Free-fn helpers (catalog pattern 6).
 // =====================================================================
 //
-// The Duration → Int ns conversion (formerly `__duration_to_int`),
-// the tab-separated field extractor (formerly `__nth_field`), and
-// the leading-field row deletion (formerly `__remove_row`) now
-// live in pond/_util/duration_int and pond/_util/rowbuf. Call sites
-// use the `durint` / `rb` aliases declared at the top of this file.
+// The tab-separated field extractor (formerly `__nth_field`) and the
+// leading-field row deletion (formerly `__remove_row`) live in
+// pond/_util/rowbuf; call sites use the `rb` alias declared at the top
+// of this file. Timestamps come straight from the stdlib:
+// `std::time::monotonic()` returns the monotonic clock reading as a
+// native Duration, which the public `Span` record carries directly.
 
 // __raise_transport — translate the transport's std::http::HttpError
 // into this lib's TraceError and raise. Always fails; the
 // std::http::ClientResponse success type only satisfies the typechecker so
 // the helper slots into export_otlp's or-chain
 // (`or __raise_transport(err, endpoint)` — the handler's own
-// failure propagates implicitly since hale 400ac68), the same
-// payload-translation idiom pond/http/client's __raise_connect
-// uses.
+// failure propagates implicitly since hale 400ac68): the
+// payload-translation idiom for a cross-payload re-raise.
 fn __raise_transport(
     e: std::http::HttpError,
     endpoint: String
 ) -> std::http::ClientResponse fallible(TraceError) {
     fail TraceError {
-        kind: "io",
+        kind: TraceErrKind::Io,
         detail: "OTLP POST to " + endpoint + " failed: "
             + e.kind + " (" + e.detail + ")",
     };
@@ -363,6 +329,8 @@ fn __build_otlp_json(service_name: String, completed_buf: String) -> String {
             let attrs = rows.nth_field(row, 5);
             let start_ns = std::str::parse_int(start_str) or 0;
             let end_ns = std::str::parse_int(end_str) or 0;
+            // (the buffer rows are whole nanoseconds; Duration spans
+            // convert via `s.start / 1ns` at this export boundary)
 
             // string_field (quoted + escaped), NOT the raw `field`
             // — `field` emits the value as raw wire bytes, which

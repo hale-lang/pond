@@ -9,7 +9,10 @@ fn main() {
 
     let c = nats::NatsClient { url: url, name: "pond-client-test" };
     std::test::assert(c.open(), "open: " + c.last_error);
-    std::test::assert(len(c.server_id) > 0 && c.max_payload > 0, "INFO read: " + c.server_id);
+    std::test::assert(
+        len(c.server_id) > 0 && c.max_payload > 0B,
+        "INFO read: " + c.server_id,
+    );
 
     // a subscription sees a publish, payload whole, reply carried
     let subject = "pond.test." + nats::new_inbox();

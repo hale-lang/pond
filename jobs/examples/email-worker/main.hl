@@ -34,12 +34,12 @@ locus EmailHandler {
     fn invoke(j: jobs::Job) -> jobs::JobResult {
         if j.kind == "send_email" {
             self.delivered = self.delivered + 1;
-            println("sent: #", to_string(j.id), " ", j.payload);
+            println("sent: #", to_string(Int(j.id)), " ", j.payload);
             return jobs::JobResult { ok: true, detail: "delivered" };
         }
-        println("bounce: #", to_string(j.id), " kind '", j.kind,
+        println("bounce: #", to_string(Int(j.id)), " kind '", j.kind,
             "' (attempt ", to_string(j.attempt), "/",
-            to_string(j.max_attempts), ")");
+            to_string(Int(j.max_attempts)), ")");
         return jobs::JobResult { ok: false, detail: "unknown kind" };
     }
 }
@@ -48,13 +48,14 @@ locus EmailWorkerDemo {
     params {
         path: String = "/tmp/pond-jobs-email-demo.db";
         total_jobs: Int = 10;
-        workers: Int = 2;
+        workers: jobs::WorkerCount = 2;
     }
 
     // Enqueue error bridge: print and substitute id 0.
-    fn note(e: jobs::JobError) -> Int {
-        println("[email-worker] JobError: ", e.kind, " — ", e.detail);
-        return 0;
+    fn note(e: jobs::JobError) -> jobs::JobId {
+        println("[email-worker] JobError: ", jobs::JobErrKind::name(e.kind),
+            " — ", e.detail);
+        return jobs::JobId(0);
     }
 
     // The pool lives inside this member fn so its dissolve cascade

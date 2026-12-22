@@ -23,10 +23,18 @@ Matches CONTRACTS.md § pond/jobs, with one shape deviation —
 (item 5).
 
 ```hale
-type Job       { id: Int; kind: String; payload: String;
-                 attempt: Int; max_attempts: Int; }   // id: deviation, see below
+type JobId        = distinct Int;          // JobId(n) / Int(id)
+type AttemptLimit = Int { range: 1..=100; };
+type WorkerCount  = Int { range: 1..=256; };
+
+@wire_case(snake)
+type JobErrKind = enum { None, Empty, Db, NotFound };   // "empty" | "db" | "not_found"
+
+type Job       { id: JobId; kind: String; payload: String;
+                 attempt: Int; max_attempts: AttemptLimit; }
+
 type JobResult { ok: Bool; detail: String; }
-type JobError  { kind: String; detail: String; }      // "empty" | "db" | "not_found"
+type JobError  { kind: JobErrKind; detail: String; }
 
 interface JobHandler {
     fn invoke(j: Job) -> JobResult;
@@ -34,16 +42,17 @@ interface JobHandler {
 
 locus Queue {                              // sqlite-backed
     params { db: sqlite::Db; table: String = "pond_jobs"; }
-    fn enqueue(kind: String, payload: String, max_attempts: Int) -> Int fallible(JobError);
-    fn dequeue() -> Job fallible(JobError);            // empty → fail kind="empty"
-    fn ack(job_id: Int) -> () fallible(JobError);
-    fn fail(job_id: Int, retry: Bool) -> () fallible(JobError);
+    fn enqueue(kind: String, payload: String,
+               max_attempts: AttemptLimit) -> JobId fallible(JobError);
+    fn dequeue() -> Job fallible(JobError);            // empty → fail JobErrKind::Empty
+    fn ack(job_id: JobId) -> () fallible(JobError);
+    fn fail(job_id: JobId, retry: Bool) -> () fallible(JobError);
 }
 
 locus Pool {                               // worker pool
     params {
         queue: Queue;
-        workers: Int = 4;
+        workers: WorkerCount = 4;
         handler: JobHandler;
         max_jobs_per_worker: Int = 0;      // additive: bounded-exit shape
         exit_on_empty: Bool = false;       // additive: batch-exit shape
@@ -53,13 +62,20 @@ locus Pool {                               // worker pool
 }
 ```
 
+Strong typing (hale 0.55.1): job identity is the distinct `JobId`
+(`Int(id)` to read back), the retry budget a bounded `AttemptLimit`,
+the pool fan-out a bounded `WorkerCount`, and the failure class the
+closed `JobErrKind` `@wire_case(snake)` enum. The sqlite failure
+class is matched as `sqlite::SqliteErrKind` (never a string compare)
+and `detail` carries its wire name.
+
 Call shape:
 
 ```hale
 let conn = sqlite::Db { path: "/tmp/app.db" };   // caller owns the connection
 let q    = jobs::Queue { db: conn };             // birth() runs CREATE TABLE IF NOT EXISTS
 
-let id = q.enqueue("send_email", "to=a@example.com", 3) or self.handle(err);
+let id = q.enqueue("send_email", "to=a@example.com", 3) or self.handle(err);  // -> JobId
 
 locus EmailHandler {
     params { delivered: Int = 0; }
@@ -79,13 +95,13 @@ jobs::Pool { queue: q, workers: 2, handler: EmailHandler { }, exit_on_empty: tru
   (ack) → `done`, or (fail retry=true) → `ready` with
   `attempt + 1`, or (fail retry=false) → `failed` (dead-letter;
   the row stays for audit). Workers compute
-  `retry = attempt + 1 < max_attempts`.
+  `retry = attempt + 1 < Int(max_attempts)`.
 - **Claim race** — dequeue's UPDATE carries `AND state = 'ready'`;
   losing the race rescans (bounded at 100) instead of surfacing an
   error.
 - **Queue.birth() can't be fallible** (lifecycle): a schema
   bringup failure stamps an internal `schema_error` and every op
-  fails `kind="db"` until fixed — the same first-call reporting
+  fails `JobErrKind::Db` until fixed — the same first-call reporting
   pattern pond/sqlite uses for open failures.
 - **Worker exit** — there is no parent→worker stop signal yet
   (FRICTION.log item 14). Bound the loop with
@@ -102,10 +118,13 @@ jobs::Pool { queue: q, workers: 2, handler: EmailHandler { }, exit_on_empty: tru
 
 ## Files
 
-- `types.hl` — `Job`, `JobResult`, `JobError` (pattern 5).
+- `types.hl` — `Job` (`JobId`, `AttemptLimit`), `JobResult`,
+  `JobErrKind` (closed `@wire_case(snake)` enum), `JobError`
+  (pattern 5).
 - `interfaces.hl` — `interface JobHandler` (structural, F.20).
 - `queue.hl` — the `Queue` service locus: schema bringup + the
-  four queue ops (+ fallible DbError→JobError bridge helpers).
+  four queue ops (+ fallible sqlite::DbError→JobError bridge helpers,
+  matching on `sqlite::SqliteErrKind`).
 - `pool.hl` — `Pool` (cooperative parent) + `Worker` (child
   running the dequeue → invoke → ack/fail loop).
 - `examples/email-worker/` — end-to-end demo (below).

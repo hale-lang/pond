@@ -57,7 +57,11 @@ belongs to the backend-neutral `pond/db` interface lib.)
 ## Surface (as built — matches CONTRACTS.md § pond/sqlite exactly)
 
 ```hale
-type DbError    { kind: String; sqlite_code: Int; detail: String; }
+@wire_case(snake)
+type SqliteErrKind = enum { None, OpenFailed, ExecFailed, PrepareFailed,
+    StepFailed, BindFailed, FinalizeFailed, NoRow, Busy, Constraint, Io };
+
+type DbError    { kind: SqliteErrKind; sqlite_code: Int; detail: String; }
 type Row        { data: String; }                // tab-separated columns
 type Rows       { csv:  String; }                // newline-separated rows
 type ExecResult { rows_affected: Int; last_insert_rowid: Int; }
@@ -65,21 +69,22 @@ type ExecResult { rows_affected: Int; last_insert_rowid: Int; }
 locus Db {
     params { path: String = ":memory:"; conn_handle: Int = -1; }
     fn exec(sql: String) -> ExecResult fallible(DbError);
-    fn query_one(sql: String) -> Row fallible(DbError);   // zero rows → kind="no_row"
+    fn query_one(sql: String) -> Row fallible(DbError);   // zero rows → SqliteErrKind::NoRow
     fn query_all(sql: String) -> Rows fallible(DbError);  // zero rows → csv="" (success)
     fn prepare(sql: String) -> Int fallible(DbError);     // returns stmt handle
     fn bind_text(stmt: Int, idx: Int, val: String) -> () fallible(DbError);  // idx 1-indexed
     fn bind_int(stmt: Int, idx: Int, val: Int) -> () fallible(DbError);
-    fn step(stmt: Int) -> Row fallible(DbError);          // SQLITE_DONE → kind="no_row"
+    fn step(stmt: Int) -> Row fallible(DbError);          // SQLITE_DONE → SqliteErrKind::NoRow
     fn finalize(stmt: Int) -> () fallible(DbError);
 }
 
 locus Driver {                    // db::DbDriver adapter (additive, 2026-07-06)
     params { conn: Db; }          // caller-owned connection
-    // satisfies db::DbDriver: backend/open/close/exec/query_one/
-    // query_all/exec_params/query_params/begin/commit/rollback/
-    // tx_status — every DbError caught on the value channel and
-    // repacked into the db::* ok/err result shapes.
+    // satisfies db::DbDriver: backend() -> db::DbBackend::Sqlite,
+    // open/close/exec/query_one/query_all/exec_params/query_params/
+    // begin/commit/rollback, tx_status() -> db::TxnState — every
+    // DbError caught on the value channel and repacked into the db::*
+    // ok/err result shapes (SqliteErrKind mapped to db::DbErrKind).
 }
 ```
 
@@ -98,17 +103,23 @@ conn.finalize(stmt) or raise;
 
 ### Semantics worth knowing
 
-- **`DbError.kind` vocabulary** — `"open_failed"`, `"exec_failed"`,
-  `"prepare_failed"`, `"step_failed"`, `"bind_failed"`,
-  `"finalize_failed"`, `"no_row"`, plus the cross-cutting engine
-  states that override the per-op kind: `"busy"` (SQLITE_BUSY /
-  LOCKED), `"constraint"` (19), `"io"` (10). `sqlite_code` is the
-  raw SQLITE_* result code; `detail` is `sqlite3_errmsg`.
+- **`DbError.kind` vocabulary** — the closed `SqliteErrKind`
+  `@wire_case(snake)` enum: `OpenFailed`, `ExecFailed`,
+  `PrepareFailed`, `StepFailed`, `BindFailed`, `FinalizeFailed`,
+  `NoRow`, plus the cross-cutting engine states that override the
+  per-op kind: `Busy` (SQLITE_BUSY / LOCKED), `Constraint` (19), `Io`
+  (10). `None` means success. The wire spelling is snake_case
+  (`SqliteErrKind::name(v)` / `SqliteErrKind::parse(s)`), so an
+  unknown value cannot be constructed. `sqlite_code` is the raw
+  SQLITE_* result code; `detail` is `sqlite3_errmsg`. The Driver
+  adapter maps `SqliteErrKind` onto the backend-neutral
+  `db::DbErrKind` (`__map_kind`), with the statement-stage kinds
+  collapsing to `db::DbErrKind::QueryFailed`.
 - **Open failure is reported by the first SQL call**, not by
   `birth()` — lifecycle methods cannot be `fallible(E)` (two-channel
   rule), so a failed `sqlite3_open` stamps `conn_handle = 0` and
-  every member fn fails with `kind="open_failed"` carrying the real
-  open errmsg. No panic, no structural violation for a recoverable
+  every member fn fails with `SqliteErrKind::OpenFailed` carrying the
+  real open errmsg. No panic, no structural violation for a recoverable
   condition. Handle sentinels: `-1` never birthed, `0` open failed,
   `>0` live.
 - **`dissolve()` cannot fail**: the close rc is dropped in glue.c;
@@ -116,6 +127,12 @@ conn.finalize(stmt) or raise;
   handle rather than crashing. Finalize what you prepare.
 - **NULL columns read as `""`** — the v0 tab-separated `Row` shape
   has no NULL channel.
+- **Strong-typing pass (hale 0.55.1)** — `DbError.kind` is an enum,
+  not a String: a typo in an error class is a compile error. `Driver`
+  reports `backend() -> db::DbBackend::Sqlite` and tracks its
+  transaction state as `db::TxnState` (Idle | InTx | Aborted), so a
+  caller branching on `db::DbDriver` gets the same typed surface from
+  every backend.
 - **`Db` itself does not satisfy `db::DbDriver`** — the contract's
   fallible-method surface is signature-incompatible with the
   non-fallible `ok`/`err`-packed interface in `pond/db`
@@ -130,7 +147,8 @@ conn.finalize(stmt) or raise;
 
 ## Files
 
-- `types.hl` — `DbError`, `Row`, `Rows`, `ExecResult` (pattern 5).
+- `types.hl` — `SqliteErrKind` (`@wire_case(snake)`), `DbError`, `Row`,
+  `Rows`, `ExecResult` (pattern 5).
 - `ffi.hl` — `@ffi("c")` extern decls for the glue shims.
 - `glue.c` — C shims over `sqlite3_*` (compiled into consumers via
   hale.toml auto-pickup).

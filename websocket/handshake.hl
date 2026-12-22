@@ -15,25 +15,9 @@
 // no-validation shape is retired — see FRICTION.log
 // § "stdlib gap: SHA-1 + base64" [CLOSED 2026-06-12].
 
-// HandshakeRequest — the HTTP/1.1 upgrade bytes the client
-// sends after a successful TCP / TLS connect.
-//
-// Mandatory headers per § 4.1:
-//   GET <path> HTTP/1.1
-//   Host: <host>
-//   Upgrade: websocket
-//   Connection: Upgrade
-//   Sec-WebSocket-Key: <base64 of 16 CSPRNG bytes; caller supplies>
-//   Sec-WebSocket-Version: 13
-//
-// `key` is the base64-encoded 16-byte nonce the caller generated
-// (WsClient draws it from `std::os::getrandom(16)` per connect and
-// keeps it to validate the server's Sec-WebSocket-Accept).
-//
-// Optional headers (subprotocol, extensions, custom auth) can be
-// appended by the caller via the `extra_headers` param on
-// `WsClient`; this builder takes that String verbatim, so the
-// caller is responsible for CRLF-terminating each line.
+/// Build the HTTP/1.1 upgrade request the client sends after a successful
+/// TCP/TLS connect: mandatory § 4.1 headers with the caller's base64
+/// `key` nonce, plus verbatim `extra_headers` (caller CRLF-terminates each).
 fn build_request(host: String, path: String, key: String, extra_headers: String) -> Bytes {
     let mut s = "GET " + path + " HTTP/1.1\r\n";
     s = s + "Host: " + host + "\r\n";
@@ -52,22 +36,10 @@ fn build_request(host: String, path: String, key: String, extra_headers: String)
     return std::bytes::from_string(s);
 }
 
-// parse_response — read the server's HTTP/1.1 response from `b`.
-// Returns the number of bytes consumed up to and including the
-// final `\r\n\r\n`; the caller's recv buffer keeps any tail
-// (which is the first WebSocket frame).
-//
-// Validates:
-//   - First line starts with "HTTP/1.1 101 " (any reason
-//     phrase passes).
-//   - `Sec-WebSocket-Accept` matches `expected_accept` (the
-//     caller's `compute_accept(key)` — RFC 6455 § 4.1 step 4).
-//     Pass `expected_accept = ""` to skip (lower-level callers
-//     that don't track the key).
-//
-// FRICTION: a v2 pass could additionally gate on
-//   - Upgrade: websocket (case-insensitive)
-//   - Connection: Upgrade
+/// Parse the server's HTTP/1.1 response from `b`: returns the bytes consumed up
+/// to and including the final `\r\n\r\n` (0 = still accumulating). Validates
+/// "HTTP/1.1 101" and that Sec-WebSocket-Accept matches `expected_accept`
+/// (pass "" to skip). Any tail is the first WebSocket frame.
 fn parse_response(b: Bytes, expected_accept: String) -> Int fallible(WsError) {
     let total = len(b);
     if total < 12 {
@@ -86,7 +58,7 @@ fn parse_response(b: Bytes, expected_accept: String) -> Int fallible(WsError) {
     let head = s[0..12];
     if head != "HTTP/1.1 101" {
         fail WsError {
-            kind: "handshake",
+            kind: WsErrKind::Handshake,
             detail: "server did not return 101 Switching Protocols: " + s[0..end],
         };
     }
@@ -99,13 +71,13 @@ fn parse_response(b: Bytes, expected_accept: String) -> Int fallible(WsError) {
         let got = header_value(s, end, "sec-websocket-accept");
         if got == "" {
             fail WsError {
-                kind: "handshake",
+                kind: WsErrKind::Handshake,
                 detail: "server response lacks Sec-WebSocket-Accept",
             };
         }
         if got != expected_accept {
             fail WsError {
-                kind: "handshake",
+                kind: WsErrKind::Handshake,
                 detail: "Sec-WebSocket-Accept mismatch: " + got,
             };
         }
@@ -113,10 +85,8 @@ fn parse_response(b: Bytes, expected_accept: String) -> Int fallible(WsError) {
     return end + 4; // consume up to and including \r\n\r\n
 }
 
-// header_value — find one header's value in the raw header block
-// `s[0..head_end]`. Name match is case-insensitive (RFC 7230
-// § 3.2); leading LWS in the value is skipped. Returns "" when
-// the header is absent (or present with an empty value).
+/// Find one header's value in the raw header block `s[0..head_end]`:
+/// case-insensitive name match, leading LWS skipped, "" when absent.
 fn header_value(s: String, head_end: Int, name_lc: String) -> String {
     let first_crlf = std::str::index_of(s, "\r\n");
     if first_crlf < 0 {
@@ -152,7 +122,7 @@ fn header_value(s: String, head_end: Int, name_lc: String) -> String {
     return "";
 }
 
-// ends_with_crlf — small helper for the extra-headers stitcher.
+/// Whether `s` ends in CRLF (helper for the extra-headers stitcher).
 fn ends_with_crlf(s: String) -> Bool {
     let n = len(s);
     if n < 2 {
@@ -176,29 +146,26 @@ fn ends_with_crlf(s: String) -> Bool {
 // Per RFC 6455 § 4.2.2:
 //   Sec-WebSocket-Accept = base64(sha1(client_key + WS_MAGIC_GUID))
 
-// WS_MAGIC_GUID — fixed string defined by RFC 6455 § 1.3.
+/// The fixed GUID defined by RFC 6455 § 1.3, appended to Sec-WebSocket-Key.
 fn ws_magic_guid() -> String {
     return "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 }
 
-// WsUpgradeRequest — fields extracted from the client's HTTP/1.1
-// upgrade request. All strings are zero-default; callers check
-// `key != ""` to detect "no key header found, not a real upgrade".
+/// Fields extracted from the client's HTTP/1.1 upgrade request; callers check
+/// `key != ""` to detect "no key header found, not a real upgrade".
 type WsUpgradeRequest {
     path: String = "/";
+    /// Sec-WebSocket-Key value; "" means no key header was found.
     key: String = "";
-    version: String = ""; // expect "13"
-    has_upgrade: Bool = false; // true if Upgrade: websocket present
+    /// Sec-WebSocket-Version value (expect "13").
+    version: String = "";
+    /// True if an `Upgrade: websocket` header was present.
+    has_upgrade: Bool = false;
 }
 
-// parse_request — pull the upgrade-relevant headers out of an
-// inbound HTTP/1.1 request blob. Tolerant of header order and
-// the LWS / case-insensitivity rules per RFC 7230 (header names
-// matched case-insensitively).
-//
-// Returns a zero-default WsUpgradeRequest on parse error (no
-// Sec-WebSocket-Key found) — caller checks `req.key != ""` to
-// gate the upgrade response.
+/// Pull the upgrade-relevant headers out of an inbound HTTP/1.1 request blob
+/// (header names matched case-insensitively, LWS tolerated). Returns a
+/// zero-default WsUpgradeRequest on parse error — check `req.key != ""`.
 fn parse_request(b: Bytes) -> WsUpgradeRequest {
     let s = std::str::from_bytes(b);
     let total = len(s);
@@ -297,17 +264,15 @@ fn __set_header_field(name_lc: String, value: String, out: WsUpgradeRequest) {
     }
 }
 
-// compute_accept — RFC 6455 § 4.2.2 derivation.
-// accept = base64(sha1(client_key + WS_MAGIC_GUID))
+/// RFC 6455 § 4.2.2 derivation: accept = base64(sha1(client_key + WS_MAGIC_GUID)).
 fn compute_accept(client_key: String) -> String {
     let concat = client_key + ws_magic_guid();
     let digest = std::crypto::sha1(std::bytes::from_string(concat));
     return std::text::base64::encode(digest);
 }
 
-// build_101_response — server's HTTP/1.1 101 Switching Protocols
-// reply. After sending these bytes the socket is in WebSocket
-// framed mode.
+/// The server's HTTP/1.1 101 Switching Protocols reply carrying `accept_key`;
+/// after sending these bytes the socket is in WebSocket framed mode.
 fn build_101_response(accept_key: String) -> Bytes {
     let mut s = "HTTP/1.1 101 Switching Protocols\r\n";
     s = s + "Upgrade: websocket\r\n";
@@ -317,10 +282,8 @@ fn build_101_response(accept_key: String) -> Bytes {
     return std::bytes::from_string(s);
 }
 
-// build_400_response — fallback when the inbound request isn't a
-// valid WS upgrade. Used by WsServer to return a basic HTTP error
-// so clients don't hang waiting for a response on a misrouted
-// request.
+/// Fallback HTTP 400 response when the inbound request isn't a valid WS
+/// upgrade; WsServer returns it so clients don't hang on a misrouted request.
 fn build_400_response(reason: String) -> Bytes {
     // Connection: close lets the client detect end-of-body on
     // socket close, dodging the need for a Content-Length header
